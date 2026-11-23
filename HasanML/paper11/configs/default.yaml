@@ -1,0 +1,178 @@
+# paper11 — Seq2Seq (CNN + BiLSTM encoder, attention LSTM decoder) beat-sequence
+# classifier for inter-patient ECG (MIT-BIH, de Chazal DS1 -> DS2).
+#
+# Grounding paper:
+#   S. Mousavi, F. Afghah, "Inter- and Intra-Patient ECG Heartbeat Classification
+#   for Arrhythmia Detection: A Sequence to Sequence Deep Learning Approach,"
+#   Proc. IEEE ICASSP 2019, pp. 1308-1312, arXiv:1812.07421.
+#
+# Every key below is either DEFAULT (the recommended configuration) or the switch
+# for an ABLATION (listed in the `ablations:` block at the bottom).  ASSUMPTION
+# marks a detail the paper does not give.  DS2 is NEVER used to choose anything.
+
+seeds: [0, 1, 2, 3, 4]          # 5 runs per configuration, mean +/- std + 5-seed logit ensemble
+
+task:
+  name: multiclass              # multiclass | binary
+  classes: 5                    # 5 = N,S,V,F,Q (DEFAULT) | 4 = N,S,V,F | 3 = N,S,V
+  binary_def: aami              # aami: Normal = AAMI N | raw: Normal = symbol 'N' only
+
+data:
+  data_dir: data/mitdb          # relative to HasanML/paper11/
+  # Existing copies are reused (copied, never downloaded twice), in this order.
+  local_mirrors:
+    - ../../datasets/mitbih/mitdb
+    - ../paper3/data/mitdb
+    - ../paper4/data/mitdb
+    - ../paper6/data/mitdb
+  lead: MLII                    # selected by NAME (record 114 has its leads swapped)
+  fs: 360                       # MIT-BIH native rate; the model runs at 360 Hz
+  exclude_records: ["102", "104", "107", "217"]   # paced records
+  ds1_split: farag              # DS1-train = records < 200, DS1-val = records >= 200
+
+preprocess:
+  mode: project                 # project (DEFAULT) | paper (ABLATION Q9: no filter, [0,1] min-max)
+  filter: bandpass              # bandpass | none
+  bandpass_low_hz: 0.5          # removes baseline wander (respiration < 0.5 Hz)
+  bandpass_high_hz: 40.0        # removes powerline (50/60 Hz) and EMG
+  bandpass_order: 4             # 4th-order Butterworth, applied forward+backward (zero phase)
+  normalisation: zscore         # zscore (per beat) | minmax (per beat, [0,1])
+  # Beat window.  ASSUMPTION (same as paper6): mid previous RR -> mid next RR,
+  # resampled to 280 samples (the paper resizes every beat to 280).
+  window: rr_mid                # rr_mid (DEFAULT) | fixed (ABLATION: 90 before / 166 after R, 256 samples)
+  beat_len: 280
+  fixed_before: 90
+  fixed_after: 166
+
+rr:
+  local_window: 10              # beats in the local mean (short-term rate)
+  global_window: 400            # beats in the "global" mean (patient baseline, causal)
+  use_rr: true                  # ABLATION Q8: false (the paper used no RR features)
+
+sequence:
+  seq_len: 16                   # ASSUMPTION L = 16 beats (~13 s at 75 bpm); ABLATION Q3: 4, 8, 32
+  train_stride: 4               # overlapping training windows act as augmentation
+  random_offset: true           # new start offset in [0, stride) every epoch
+  eval_windows: central         # central (DEFAULT) | nonoverlap | average  (ABLATION Q7)
+  # eval stride = seq_len // 2 for central/average, seq_len for nonoverlap
+
+model:
+  decoder: attn                 # attn (DEFAULT) | plain (no attention, Q2) | none (S0 tagger) | crf (S1)
+  attention: additive           # additive (DEFAULT) | dot | none
+  location_prior: true          # learned bias b(|i - t|) added to attention scores
+  encoder: bilstm               # bilstm (DEFAULT) | bigru | birnn (tanh, paper eqs) | transformer  (Q5)
+  kernel: default               # default = 10/5/3 (paper figure, paper6) | paper = 2/2/2 (paper text, Q10)
+  cnn_channels: [32, 64, 128]   # the paper's 32 -> 64 -> 128 filters
+  cnn_bn: true                  # BN is our addition (stabilises per-beat features across patients)
+  emb_dim: 128                  # beat embedding e_t
+  enc_hidden: 128               # per direction (ASSUMPTION; the paper gives no width)
+  enc_layers: 2                 # ASSUMPTION (the paper gives no depth)
+  enc_dropout: 0.2              # between encoder layers (ASSUMPTION)
+  transformer_heads: 4          # Q5 transformer encoder: d = 128, 4 heads, 2 layers
+  transformer_ff: 256
+  dec_hidden: 256               # decoder LSTM width = encoder output width (2 x 128)
+  label_emb_dim: 16             # embedding of the previous label (K classes + GO/UNK/PAD)
+  attn_dim: 128                 # additive attention hidden size
+  head_hidden: 128
+  head_dropout: 0.3
+  causal: false                 # ABLATION Q11: unidirectional encoder, causal attention, no look-ahead
+
+decoding:
+  tf_schedule: scheduled        # scheduled (DEFAULT) | always (TF = 1, paper) | never (TF = 0)  (Q1)
+  tf_start: 1.0                 # p_tf at epoch 0
+  tf_end: 0.25                  # p_tf floor
+  tf_decay_frac: 0.6            # linear decay over the first 60 % of max_epochs (Bengio et al. 2015)
+  ss_sample: true               # own prediction is SAMPLED from the softmax (detached), not argmax
+  beam: 1                       # 1 = greedy (DEFAULT) | 5 = beam search (ABLATION Q4)
+
+training:
+  loss: focal                   # focal (DEFAULT) | weighted_ce | ce
+  focal_gamma: 2.0              # (1 - p_t)^2 down-weights the easy N beats ~100x
+  alpha_mode: sqrt              # alpha = (1/freq)^0.5, normalised; full 1/freq destroys N/S PPV
+  crf_aux_focal: true           # S1: CRF NLL + focal on the emissions (keeps the class weighting)
+  sampler: seq_balanced         # seq_balanced (DEFAULT) | natural
+  # Window weight = weight of the rarest class in the window, with FULL inverse
+  # beat frequency (S ~ 160x N in DS1-train), so the caps below are what limit
+  # it; sqrt weights would leave S windows at ~11 % of a batch (0.6 % S beats).
+  sampler_weight: inv
+  # Sequence-level caps on the expected fraction of a batch made of windows
+  # CONTAINING a class.  The prompt fixes S and V at ~40 %; F and Q are capped
+  # too, because DS1-train has only ~13 F and ~8 Q beats and their windows would
+  # otherwise dominate (ASSUMPTION).
+  caps: {S: 0.40, V: 0.40, F: 0.05, Q: 0.02}
+  batch_size: 32                # 32 sequences x 16 beats = 512 beats per step
+  optimizer: adamw              # adamw (DEFAULT) | rmsprop (Q6, paper)
+  lr: 1.0e-3
+  weight_decay: 1.0e-2
+  warmup_epochs: 3
+  max_epochs: 100
+  patience: 15                  # early stopping on FREE-RUNNING DS1-val macro-F1
+  select_metric: macro_f1_sel   # N,S,V,F macro-F1 (Q excluded: < 10 beats in DS1-val)
+  grad_clip: 1.0
+  mixed_precision: true         # torch.autocast on CUDA only
+  log_every: 50
+
+augmentation:
+  enabled: true                 # train only, on the fly, each transform with p = 0.5 per beat
+  p: 0.5
+  amplitude_range: [0.8, 1.2]
+  noise_snr_db: [20, 35]
+  bw_freq_range: [0.1, 0.5]     # baseline wander sine (Hz)
+  bw_amp_max: 0.1               # x window std
+  time_shift: 10                # +/- samples (~28 ms of R-peak jitter)
+  rr_jitter: 0.03               # +/- 3 %, per beat
+  rr_seq_jitter: 0.03           # +/- 3 %, one factor for the whole window (rhythm-consistent)
+
+posthoc:
+  temperature: true             # fitted on DS1-val free-running logits (needed for distillation)
+  T_init: 1.5
+  offsets: false                # ABLATION: per-class logit offsets tuned on DS1-val, applied in the decoding loop
+  offset_grid: [-2.0, -1.0, -0.5, 0.0, 0.5, 1.0, 2.0]
+  offset_rounds: 2
+
+distillation:
+  temperatures: [1, 2, 4]
+  save_ds2: true                # analysis only; the student never trains on it
+
+search:
+  n_trials: 20
+  n_folds: 5
+  max_epochs: 30
+
+compute:
+  device: auto                  # auto | cpu | cuda
+  deterministic: true
+  cpu_workers: 0                # 0 = auto (process pool over seeds on CPU)
+  eval_batch: 128               # windows per inference batch
+
+output:
+  out_dir: results
+
+# ---------------------------------------------------------------------------
+# Ablations: name -> list of (dotted key, value) overrides of the DEFAULT.
+# "eval_only" rows reuse the DEFAULT checkpoints and only change inference.
+ablations:
+  S0:            {model.decoder: none}
+  S1:            {model.decoder: crf}
+  Q1_always:     {decoding.tf_schedule: always}
+  Q1_never:      {decoding.tf_schedule: never}
+  Q2_none:       {model.decoder: plain, model.attention: none}
+  Q2_dot:        {model.attention: dot}
+  Q3_L4:         {sequence.seq_len: 4}
+  Q3_L8:         {sequence.seq_len: 8}
+  Q3_L32:        {sequence.seq_len: 32}
+  Q4_beam5:      {decoding.beam: 5, eval_only: true}
+  Q5_bigru:      {model.encoder: bigru}
+  Q5_birnn:      {model.encoder: birnn}
+  Q5_transformer: {model.encoder: transformer}
+  Q6_rmsprop:    {training.optimizer: rmsprop, training.batch_size: 20, decoding.tf_schedule: always}
+  Q7_nonoverlap: {sequence.eval_windows: nonoverlap, eval_only: true}
+  Q7_average:    {sequence.eval_windows: average, eval_only: true}
+  Q8_norr:       {rr.use_rr: false}
+  Q9_paperprep:  {preprocess.mode: paper}
+  Q10_k2:        {model.kernel: paper}
+  Q11_causal:    {model.causal: true}
+  W_fixed256:    {preprocess.window: fixed}
+  L_wce:         {training.loss: weighted_ce}
+  L_ce:          {training.loss: ce}
+  P_offsets:     {posthoc.offsets: true, eval_only: true}

@@ -1,0 +1,150 @@
+# paper5: Multilevel (stacked, hierarchical) RNN, adapted (not replicated) from
+#   [A] Ahmadabadi & Sadr, Sci. Rep. 2026 (abstract only verified)  [B] Essa & Xie, IEEE Access 2021.
+# DEFAULT = recommended configuration; `ablations:` = tested against it.
+# ASSUMPTION = a detail the sources do not give.  DS2 is never used to choose anything.
+title: paper5 MultiLevelRNN
+seeds: [0, 1, 2, 3, 4]
+pipeline: standard                # standard | cascade (ablation H)
+
+task: {name: multiclass, classes: 5, binary_def: aami}
+
+data:
+  data_dir: data/mitdb
+  local_mirrors: [../../datasets/mitbih/mitdb, ../paper3/data/mitdb, ../paper4/data/mitdb]
+  lead: MLII
+  fs: 360
+  exclude_records: ["102", "104", "107", "217"]
+  ds1_split: farag
+
+preprocess:
+  mode: project
+  filter: bandpass                # 0.5-40 Hz Butterworth 4, zero phase
+  bandpass_low_hz: 0.5
+  bandpass_high_hz: 40.0
+  bandpass_order: 4
+  normalisation: zscore           # per beat
+  window: fixed                   # 90 before / 166 after the R peak = 256 samples (paper4)
+  fixed_before: 90
+  fixed_after: 166
+  context_len: 0
+
+rr: {local_window: 10, global_window: 400, use_rr: true}
+
+inputs:
+  seq_len: 5                      # 2 before, current, 2 after ([B]); ablation R5: 1, 3, 7, 9
+  seq_keys: [beats, rr]
+  point_keys: []
+  beat_len: 256
+  fs: 360
+
+model:
+  cell: rnn                       # rnn = tanh Elman (DEFAULT) | lstm | gru (R1)
+  l1_layers: 2                    # level 1 (intra-beat) stack
+  l1_hidden: 64
+  l1_dropout: 0.1
+  l2_layers: 3                    # level 2 (inter-beat) stack (R2: 1 / 2 / 3 / 4)
+  l2_hidden: 128
+  l2_dropout: 0.2
+  residual: true                  # residual add + LayerNorm between level-2 layers (R3: off)
+  single_level: false             # R4: drop the level-1 RNN, flattened CNN map -> level 2
+  readout: centre                 # centre (prompt DEFAULT) | last (R8: sees all L beats)
+  head_hidden: 64
+  head_dropout: 0.3
+  causal: false                   # R7: 4 previous + current, no post-RR
+
+cascade: {match_params: true, mlp_epochs: 50}
+
+training:
+  loss: focal
+  focal_gamma: 2.0
+  alpha_mode: sqrt
+  alpha_from: sampled             # frequencies seen after the sampler (paper4 bugfix)
+  sampler: balanced
+  caps: {S: 0.30, V: 0.30, F: 0.05, Q: 0.01}
+  batch_size: 256
+  optimizer: adamw
+  lr: 1.0e-3
+  weight_decay: 1.0e-2
+  schedule: cosine
+  warmup_epochs: 3
+  max_epochs: 100
+  patience: 15
+  select_metric: macro_f1_sel
+  grad_clip: 1.0                  # exploding gradients in plain RNNs
+  mixed_precision: true
+  ema_decay: 0
+
+augmentation:
+  enabled: true
+  p: 0.5
+  amplitude_range: [0.8, 1.2]
+  noise_snr_db: [20, 35]
+  bw_freq_range: [0.1, 0.5]
+  bw_amp_max: 0.1
+  time_shift: 10
+  rr_jitter: 0.03
+  rr_seq_jitter: 0.0
+
+posthoc:
+  T_init: 1.5
+  offsets: false
+  offset_grid: [-2.0, -1.0, -0.5, 0.0, 0.5, 1.0, 2.0]
+  offset_rounds: 2
+
+distillation: {temperatures: [1, 2, 4], save_ds2: true}
+
+search:
+  n_trials: 20
+  n_folds: 5
+  max_epochs: 30
+  space:
+    - {key: training.lr, type: float, low: 3.0e-4, high: 3.0e-3, log: true}
+    - {key: model.l2_hidden, type: categorical, choices: [64, 128, 192]}
+    - {key: model.l2_layers, type: int, low: 1, high: 4}
+    - {key: model.head_dropout, type: float, low: 0.1, high: 0.5}
+
+compute: {device: auto, deterministic: true, cpu_workers: 0, eval_batch: 1024}
+output: {out_dir: results}
+
+quick_records: {train: ["106", "118"], val: ["201", "208"], test: ["100", "232"]}
+quick_ablations: [R1_lstm, R4_single, R5_L1, R7_causal, H_cascade, O_offsets]
+quick_overrides: {cascade.mlp_epochs: 2}
+
+ablations:
+  R1_lstm:     {model.cell: lstm}
+  R1_gru:      {model.cell: gru}
+  R2_d1:       {model.l2_layers: 1}
+  R2_d2:       {model.l2_layers: 2}
+  R2_d4:       {model.l2_layers: 4}
+  R3_nores:    {model.residual: false}
+  R4_single:   {model.single_level: true}
+  R5_L1:       {inputs.seq_len: 1}
+  R5_L3:       {inputs.seq_len: 3}
+  R5_L7:       {inputs.seq_len: 7}
+  R5_L9:       {inputs.seq_len: 9}
+  R6_norr:     {rr.use_rr: false}
+  R7_causal:   {model.causal: true}
+  R8_last:     {model.readout: last}
+  H_cascade:   {pipeline: cascade}
+  L_wce:       {training.loss: weighted_ce}
+  L_ce:        {training.loss: ce}
+  O_offsets:   {posthoc.offsets: true, eval_only: true}
+ablation_groups:
+  R1: [R1_lstm, R1_gru]
+  R2: [R2_d1, R2_d2, R2_d4]
+  R3: [R3_nores]
+  R4: [R4_single]
+  R5: [R5_L1, R5_L3, R5_L7, R5_L9]
+  R6: [R6_norr]
+  R7: [R7_causal]
+  R8: [R8_last]
+  H: [H_cascade]
+  L: [L_wce, L_ce]
+summary_order: [DEFAULT, R1_lstm, R1_gru, R2_d1, R2_d2, R2_d4, R3_nores, R4_single, R5_L1, R5_L3, R5_L7, R5_L9,
+                R6_norr, R7_causal, R8_last, H_cascade]
+
+literature:
+  - {model: "Essa & Xie 2021 CNN-LSTM ensemble [B]", task: "4-class N,S,V,F", acc: 95.81, macro_f1: "71.06 (avg F1)",
+     se_S: 65.51, ppv_S: 66.19, se_V: 93.91, source: "IEEE Access 2021 (per-class values from a partial read)"}
+  - {model: "Ahmadabadi & Sadr 2026 hierarchical [A]", task: "split/PPV/F1 NOT verified (abstract only)",
+     acc: 97.23, macro_f1: "not in abstract", se_S: 93.23, ppv_S: "n/a", se_V: 97.07, source: "Sci. Rep. 2026 abstract"}

@@ -30,3 +30,40 @@ Wang et al., “KAN-Former-1D: Knowledge-Augmented Network for ECG,” 2026.
 Knowledge distillation reference: G. Hinton et al., “Distilling the Knowledge in a Neural Network,” arXiv:1503.02531, 2015.
 Note: This is an adaptation combining KAN layers (Liu 2024) with a multi-scale CNN + Transformer
 architecture for ECG classification. The teacher produces soft labels consumed by the paper3 student.
+
+Index:5
+directory name: paper5
+[5] Multilevel (stacked) RNN, adapted (not replicated) from:
+M. Ahmadabadi and A. Sadr, "A hierarchical deep learning framework for inter-patient cardiac arrhythmia classification with class imbalance handling," Sci. Rep., 2026, doi: 10.1038/s41598-026-72902-3.
+Z. Essa and X. Xie, "An ensemble of deep learning-based multi-model for ECG heartbeats arrhythmia classification," IEEE Access, vol. 9, pp. 103452-103464, 2021, doi: 10.1109/ACCESS.2021.3098986.
+
+Index:6
+directory name: paper6
+[6] Bidirectional RNN (CNN + BiLSTM beat-sequence tagger), adapted from:
+S. Mousavi and F. Afghah, "Inter- and intra-patient ECG heartbeat classification for arrhythmia detection: a sequence to sequence deep learning approach," in Proc. IEEE ICASSP, Brighton, UK, 2019, pp. 1308-1312, arXiv:1812.07421.
+
+Index:7
+directory name: paper7
+[7] LSTM (CNN-LSTM + RR/HOS-LSTM ensemble), replicated and adapted from:
+Z. Essa and X. Xie, "An ensemble of deep learning-based multi-model for ECG heartbeats arrhythmia classification," IEEE Access, vol. 9, pp. 103452-103464, 2021, doi: 10.1109/ACCESS.2021.3098986.
+
+Index:8
+directory name: paper8
+[8] GRU (DenseNet + GRU with attention), adapted from:
+L. Guo, G. Sim, and B. Matuszewski, "Inter-patient ECG classification with convolutional and recurrent neural networks," Biocybern. Biomed. Eng., vol. 39, no. 3, pp. 868-879, 2019, doi: 10.1016/j.bbe.2019.06.001.
+
+Index:9
+directory name: paper9
+[9] Transformer (CNN + Transformer encoder, denoising pretraining), adapted from:
+Y. Xia, Y. Xiong, and K. Wang, "A transformer model blended with CNN and denoising autoencoder for inter-patient ECG arrhythmia classification," Biomed. Signal Process. Control, vol. 86, art. 105271, 2023, doi: 10.1016/j.bspc.2023.105271.
+
+Index:10
+directory name: paper10
+[10] Simple KAN (pure Kolmogorov-Arnold network on beat features). No inter-patient KAN paper exists; method from:
+Z. Liu et al., "KAN: Kolmogorov-Arnold Networks," in Proc. ICLR, 2025, arXiv:2404.19756.
+Closest ECG works (not inter-patient): C. Zhao et al., "MAK-Net," Sensors, vol. 25, no. 13, art. 3928, 2025, doi: 10.3390/s25133928; A. Jain and A. K. Yadav, GreenAI 2025, Springer, pp. 290-299, doi: 10.1007/978-3-031-99882-9_27.
+
+Index:11
+directory name: paper11
+[11] Sequence-to-sequence (CNN + BiLSTM encoder, attention LSTM decoder) beat-sequence classifier, adapted from:
+S. Mousavi and F. Afghah, "Inter- and intra-patient ECG heartbeat classification for arrhythmia detection: a sequence to sequence deep learning approach," in Proc. IEEE ICASSP, Brighton, UK, 2019, pp. 1308-1312, arXiv:1812.07421.

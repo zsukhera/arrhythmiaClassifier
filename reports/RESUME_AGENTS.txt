@@ -1,6 +1,9 @@
 HOW TO RESUME THE 9-AGENT RUN (started 2026-11-18 ~13:20)
 =====================================================================
 
+ALL 9 AGENTS FINISHED 2026-11-19. Synced to the local repo; progress.md updated.
+Nothing left to resume.
+
 WHAT HAPPENED
 -------------
 On 2026-11-18 a Claude Code session launched 9 background agents. They
@@ -279,3 +282,78 @@ AFTER ALL AGENTS FINISH
    - fix the Se_V/Se_N targets once farag-gap has confirmed them.
 4. Still open afterwards: knowledge distillation (paused on purpose),
    and the hardware/system items.
+
+
+=====================================================================
+PHASE 2 (started 2026-11-19): remaining todos from the progress.md
+summary. Rule: max 2 agents at a time; no LightGBM; no knowledge
+distillation; parallelise CPU work.
+=====================================================================
+
+RUNNING:
+  1. cnn-improve (CPU, ~20 cores)
+       Section E experiments on the p1_faithful base → p1_best.yaml
+       Owns:   1DCNN/improve_E/ + additive paper3/src edits
+               (not export.py)
+       Notes:  reports/cnn-improve.RESUME.md
+       Report: reports/cnn-improve.md
+  2. kanformer2 (GPU)
+       Retrain the KAN-Former on all DS1 with grouped-CV choices;
+       teacher_v2 export.
+       Owns:   HasanML/paper4/
+       Notes:  reports/kanformer2.RESUME.md
+       Report: reports/kanformer2.md
+
+QUEUED (start when a slot frees):
+  3. deploy-refresh (CPU)
+       - Re-export the best CNN (p1_best if ready, else p1_faithful)
+         to TFLite INT8 + C headers, using 1DCNN/export/ tooling and
+         .venv-export.
+       - Rerun zeroshot (zeroshot/ scripts) with that model.
+       Owns: 1DCNN/export_v2/, zeroshot/v2/, paper3/src/export.py.
+  4. Then: commit (only when the user asks).
+
+To resume: SendMessage the agent if it is still reachable; otherwise
+relaunch it with the brief above plus its RESUME.md.
+
+DONE BY MAIN SESSION 11-19:
+  - Old targets corrected in weekly_summary and notes.txt.
+
+UPDATE 2026-11-20 09:25
+-----------------------
+Overnight:
+  - All 1D-CNN E batches (batch2 + batch3, 23 variants) finished.
+  - KAN CV extra seeds finished 11-19 22:13.
+  - No analysis was done.
+
+Now running (2 agents):
+  - cnn-improve-2 (CPU): analyse improve_E runs → p1_best.yaml +
+    reports/cnn-improve.md. Replaces the stopped cnn-improve.
+  - kanformer2 (GPU): resumed for cvsum → refit → eval → report.
+
+Still queued: deploy-refresh (ESP32 re-export + zero-shot rerun with
+p1_best).
+
+UPDATE 2026-11-20 21:55 (laptop shutting down)
+----------------------------------------------
+Box-side jobs that finish WITHOUT the laptop:
+
+  - KAN: HasanML/paper4/results/allds1/finish_offline.sh
+      Log: finish_offline.log, ends with ALL_DONE.
+      Runs cvsum + table + evalrefit for 6 variants, then the
+      teacher_v2 export (V1_noctx).
+
+  - CNN: cnn-improve-2 was told to launch
+    1DCNN/improve_E/finish_offline.sh (int8size, select/table incl.
+    K_*, gate, extra metrics).
+      Check that it exists. If it doesn't, run analyze.py/select.py
+      manually (commands in reports/cnn-improve.RESUME.md).
+
+NEXT SESSION:
+  1. Check both logs for ALL_DONE.
+  2. Resume or relaunch (max 2 agents) to write reports/kanformer2.md
+     and reports/cnn-improve.md (+ p1_best.yaml).
+  3. Then deploy-refresh (ESP32 re-export + zero-shot rerun with
+     p1_best).
+  4. Then E6 / E7 / E8 if still wanted.
+  5. Sync to local + update progress.md.

@@ -1,0 +1,164 @@
+# paper9: Transformer (CNN tokeniser + Transformer encoder, denoising pretraining), adapted from
+#   Y. Xia, Y. Xiong, K. Wang, BSPC 86:105271, 2023, doi:10.1016/j.bspc.2023.105271 (abstract only verified).
+# DEFAULT = recommended configuration; `ablations:` = tested against it.
+# ASSUMPTION = a detail the paper does not give / could not be read.  DS2 is never used to choose anything.
+title: paper9 CNNTransformer
+seeds: [0, 1, 2, 3, 4]
+pipeline: standard
+
+task: {name: multiclass, classes: 5, binary_def: aami}
+
+data:
+  data_dir: data/mitdb
+  local_mirrors: [../../datasets/mitbih/mitdb, ../paper3/data/mitdb, ../paper4/data/mitdb]
+  lead: MLII
+  fs: 360
+  exclude_records: ["102", "104", "107", "217"]
+  ds1_split: farag
+
+preprocess:
+  mode: project
+  filter: bandpass
+  bandpass_low_hz: 0.5
+  bandpass_high_hz: 40.0
+  bandpass_order: 4
+  normalisation: zscore
+  window: fixed                   # ASSUMPTION: 90 before / 166 after R = 256 samples
+  fixed_before: 90
+  fixed_after: 166
+  beat_out_len: null              # tiny: 96 (128 Hz)
+  context_len: 0                  # T2: 1080 (3 s) as extra tokens
+  context_out_len: null
+
+rr: {local_window: 10, global_window: 400, use_rr: true}
+
+inputs:
+  seq_len: 1                      # single beat (T3: 11)
+  seq_keys: [beats, rr]
+  point_keys: []
+  beat_len: 256
+  fs: 360
+
+model:
+  size: cloud
+  blocks: null                    # null -> size default (cloud 1, Xia); T1: 0 / 1 / 2 / 4
+  d_model: null
+  heads: null
+  ffn: null
+  dropout: 0.1
+  head_dropout: 0.2
+  patch_embed: false              # T5
+  patch: 8
+  context_tokens: false           # T2
+  beat_seq: false                 # T3
+  cloud:
+    d_model: 128
+    heads: 4
+    ffn: 256
+    blocks: 1
+    head_hidden: 64
+    cnn: [[32, 7, 1], [64, 5, 2], [64, 5, 1], [128, 3, 2], [128, 3, 2]]   # (channels, kernel, stride): 256 -> 32 tokens
+  tiny:
+    d_model: 32
+    heads: 2
+    ffn: 64
+    blocks: 1
+    head_hidden: 16
+    cnn: [[16, 7, 2], [16, 5, 2], [16, 3, 2]]                             # 96 -> 12 tokens
+
+pretrain:                         # DEFAULT ON (Xia's denoising autoencoder idea)
+  enabled: true
+  mode: both                      # both | mask | noise (T4)
+  epochs: 30
+  lr: 5.0e-4
+  weight_decay: 0.05
+  batch_size: 256
+  mask_ratio: 0.3
+  snr_db: [10, 20]
+
+training:
+  loss: focal
+  focal_gamma: 2.0
+  alpha_mode: sqrt
+  alpha_from: sampled
+  sampler: balanced
+  caps: {S: 0.30, V: 0.30, F: 0.05, Q: 0.01}
+  batch_size: 256
+  optimizer: adamw
+  lr: 3.0e-4                      # prompt override
+  weight_decay: 0.05              # prompt override
+  schedule: cosine
+  warmup_epochs: 3
+  max_epochs: 100
+  patience: 15
+  select_metric: macro_f1_sel
+  grad_clip: 1.0
+  mixed_precision: true
+  ema_decay: 0.999                # EMA weights for val / test / saved model
+
+augmentation:
+  enabled: true
+  p: 0.5
+  amplitude_range: [0.8, 1.2]
+  noise_snr_db: [20, 35]
+  bw_freq_range: [0.1, 0.5]
+  bw_amp_max: 0.1
+  time_shift: 10
+  rr_jitter: 0.03
+  rr_seq_jitter: 0.0
+
+posthoc:
+  T_init: 1.5
+  offsets: false
+  offset_grid: [-2.0, -1.0, -0.5, 0.0, 0.5, 1.0, 2.0]
+  offset_rounds: 2
+
+distillation: {temperatures: [1, 2, 4], save_ds2: true}
+
+search:
+  n_trials: 20
+  n_folds: 5
+  max_epochs: 30
+  space:
+    - {key: training.lr, type: float, low: 1.0e-4, high: 1.0e-3, log: true}
+    - {key: model.blocks, type: int, low: 1, high: 4}
+    - {key: model.dropout, type: float, low: 0.0, high: 0.3}
+
+compute: {device: auto, deterministic: true, cpu_workers: 0, eval_batch: 1024}
+output: {out_dir: results}
+
+quick_records: {train: ["106", "118"], val: ["201", "208"], test: ["100", "232"]}
+quick_ablations: [T1_d0, T2_context, T3_beatseq, T5_patch, T7_tiny]
+quick_overrides: {pretrain.epochs: 1}
+
+ablations:
+  T1_d0:        {model.blocks: 0, pretrain.enabled: false}
+  T1_d2:        {model.blocks: 2}
+  T1_d4:        {model.blocks: 4}
+  T2_context:   {preprocess.context_len: 1080, model.context_tokens: true, inputs.point_keys: [context]}
+  T3_beatseq:   {model.beat_seq: true, inputs.seq_len: 11, pretrain.enabled: false}
+  T4_none:      {pretrain.enabled: false}
+  T4_mask:      {pretrain.mode: mask}
+  T4_noise:     {pretrain.mode: noise}
+  T5_patch:     {model.patch_embed: true}
+  T6_norr:      {rr.use_rr: false}
+  T7_tiny:      {model.size: tiny, preprocess.beat_out_len: 96, inputs.beat_len: 96, inputs.fs: 128}
+  L_wce:        {training.loss: weighted_ce}
+  L_ce:         {training.loss: ce}
+  O_offsets:    {posthoc.offsets: true, eval_only: true}
+ablation_groups:
+  T1: [T1_d0, T1_d2, T1_d4]
+  T2: [T2_context]
+  T3: [T3_beatseq]
+  T4: [T4_none, T4_mask, T4_noise]
+  T5: [T5_patch]
+  T6: [T6_norr]
+  T7: [T7_tiny]
+  L: [L_wce, L_ce]
+summary_order: [DEFAULT, T1_d0, T1_d2, T1_d4, T2_context, T3_beatseq, T4_none, T4_mask, T4_noise, T5_patch,
+                T6_norr, T7_tiny]
+
+literature:
+  - {model: "Xia, Xiong, Wang 2023 CNN+Transformer (+DAE)", task: "AAMI 5-class (abstract only)",
+     acc: "97.66 (97.93 with Icentia11k DAE); plain or OvR unknown", macro_f1: "not verified", se_S: "n/a",
+     ppv_S: "n/a", se_V: "n/a", source: "BSPC 86:105271, 2023 (abstract)"}

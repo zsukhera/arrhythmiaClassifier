@@ -205,6 +205,16 @@ print_metrics_table('KAN-Former (DS2)', agg, n_classes=5)
 "
     ;;
 
+# ── allds1 (kanformer2): all-DS1 training, grouped-CV selection ──────────────
+allds1)
+    cd "$P4" 2>/dev/null || cd "$(dirname "$0")/../HasanML/paper4"
+    PYT=../../.venv-torch/bin/python
+    $PYT -m src.allds1 --mode cache
+    bash results/allds1/launch_stage1.sh; bash results/allds1/launch_stage1b.sh   # background CV queues
+    echo "then: launch_stage2.sh, --mode cvsum/table, launch_refit.sh, --mode evalrefit,"
+    echo "      results/allds1/extended_metrics.py, src.export_teacher_v2 (see reports/kanformer2.md)"
+    ;;
+
 # ── help ──────────────────────────────────────────────────────────────────────
 help|*)
     echo ""
@@ -222,6 +232,7 @@ help|*)
     echo "  eval_full  — DS2 5-class + 3-class N/S/V eval, temperature scaling [RUN_DIR]"
     echo "  fix        — 3-seed training with balanced DS1 split (S fix)"
     echo "  export     — teacher soft labels .npz + ONNX + TorchScript [RUN_DIR]"
+    echo "  allds1     — kanformer2: cache + grouped-CV screen on all DS1 (then see reports/kanformer2.md)"
     echo ""
     echo "See HasanML/paper4/README.md and 1DCNN/how_to_run_paper4.txt for details."
     ;;

@@ -1,0 +1,162 @@
+# paper8: GRU (DenseNet-1D + GRU with attention), adapted from
+#   L. Guo, G. Sim, B. Matuszewski, Biocybern. Biomed. Eng. 39(3):868-879, 2019, doi:10.1016/j.bbe.2019.06.001.
+# DEFAULT = recommended configuration; `ablations:` = tested against it.
+# ASSUMPTION = a detail the paper does not give.  DS2 is never used to choose anything.
+title: paper8 DenseGRU
+seeds: [0, 1, 2, 3, 4]
+pipeline: standard
+
+task: {name: multiclass, classes: 5, binary_def: aami}
+
+data:
+  data_dir: data/mitdb
+  local_mirrors: [../../datasets/mitbih/mitdb, ../paper3/data/mitdb, ../paper4/data/mitdb]
+  lead: MLII
+  fs: 360
+  exclude_records: ["102", "104", "107", "217"]
+  ds1_split: farag
+
+preprocess:
+  mode: project
+  filter: bandpass                # 0.5-40 Hz | guo (median 200/600 ms + 7-point moving average) for G1
+  bandpass_low_hz: 0.5
+  bandpass_high_hz: 40.0
+  bandpass_order: 4
+  record_norm: none
+  normalisation: zscore           # per window
+  window: fixed                   # the beat window itself is not used by the model (context is)
+  fixed_before: 90
+  fixed_after: 166
+  context_len: 1080               # 3 s centred on the R peak (ablation: 720, 1800)
+  context_out_len: null           # resample the context to this length (tiny: 384 = 128 Hz)
+
+rr: {local_window: 10, global_window: 400, use_rr: true}
+
+inputs:
+  seq_len: 1
+  seq_keys: [rr]
+  point_keys: [context]
+  fs: 360                         # sampling rate of the context (augmentation)
+
+model:
+  size: cloud
+  gru_layers: null                # null -> size default (cloud 2); G4: 1 / 2 / 3
+  gru_units: null                 # null -> size default (cloud 64); G4: 32 / 64 / 128
+  gru_dropout: 0.25
+  bidirectional: false            # G2
+  pool: attention                 # attention | last (G3)
+  single_head: false              # G5
+  dropout: 0.25
+  aux_weight: 0.5                 # deep supervision: 0.5 x loss of each head
+  cloud: {stem: 48, kernel: 8, growth: 24, blocks: 4, layers_per_block: 4, compression: 0.8,
+          pools: [[4, 4], [4, 4], [2, 2]], gru_units: 64, gru_layers: 2, attn_dim: 64}
+  tiny:  {stem: 8, kernel: 5, growth: 8, blocks: 2, layers_per_block: 3, compression: 0.8,
+          pools: [[4, 4]], gru_units: 24, gru_layers: 1, attn_dim: 16}
+
+faithful:                         # G1 only
+  enabled: false
+  window_s: 10.0
+  standardise: train_stats        # train_stats (no leakage, DEFAULT) | per_set (Guo literal)
+
+extra_train:                      # G6: svdb added to TRAINING only
+  enabled: false
+  svdb_dir: data/svdb
+  svdb_mirrors: [../../datasets/svdb, ../paper3/data/svdb]
+  lead: ECG1
+  max_records: null
+
+training:
+  loss: focal
+  focal_gamma: 2.0
+  alpha_mode: sqrt
+  alpha_from: sampled
+  sampler: balanced
+  caps: {S: 0.30, V: 0.30, F: 0.05, Q: 0.01}
+  batch_size: 128                 # prompt GRU DEFAULT
+  optimizer: adamw
+  lr: 5.0e-4                      # Guo's value
+  weight_decay: 1.0e-2
+  schedule: cosine
+  warmup_epochs: 3
+  max_epochs: 100
+  patience: 15
+  select_metric: macro_f1_sel
+  grad_clip: 1.0
+  mixed_precision: true
+  ema_decay: 0
+
+augmentation:
+  enabled: true
+  p: 0.5
+  amplitude_range: [0.8, 1.2]
+  noise_snr_db: [20, 35]
+  bw_freq_range: [0.1, 0.5]
+  bw_amp_max: 0.1
+  time_shift: 10
+  rr_jitter: 0.03
+  rr_seq_jitter: 0.0
+
+posthoc:
+  T_init: 1.5
+  offsets: false
+  offset_grid: [-2.0, -1.0, -0.5, 0.0, 0.5, 1.0, 2.0]
+  offset_rounds: 2
+
+distillation: {temperatures: [1, 2, 4], save_ds2: true}
+
+search:
+  n_trials: 20
+  n_folds: 5
+  max_epochs: 30
+  space:
+    - {key: training.lr, type: float, low: 2.0e-4, high: 2.0e-3, log: true}
+    - {key: model.gru_units, type: categorical, choices: [32, 64, 128]}
+    - {key: model.dropout, type: float, low: 0.1, high: 0.5}
+
+compute: {device: auto, deterministic: true, cpu_workers: 0, eval_batch: 512}
+output: {out_dir: results}
+
+quick_records: {train: ["106", "118"], val: ["201", "208"], test: ["100", "232"]}
+quick_ablations: [G1_faithful, G2_bigru, G3_last, G5_single, G8_tiny]
+quick_overrides: {}
+
+ablations:
+  G1_faithful: {faithful.enabled: true, preprocess.filter: guo, preprocess.normalisation: none,
+                preprocess.context_len: 3600, preprocess.context_out_len: 1800, inputs.fs: 180,
+                rr.use_rr: false, model.gru_layers: 1, model.aux_weight: 0.0, training.loss: ce,
+                training.optimizer: adam, training.lr: 5.0e-4, training.batch_size: 50, training.max_epochs: 500,
+                training.patience: 50, training.select_metric: val_loss, training.schedule: constant,
+                training.warmup_epochs: 0, augmentation.enabled: false}
+  G2_bigru:    {model.bidirectional: true}
+  G3_last:     {model.pool: last}
+  G4_d1:       {model.gru_layers: 1}
+  G4_d3:       {model.gru_layers: 3}
+  G4_u32:      {model.gru_units: 32}
+  G4_u128:     {model.gru_units: 128}
+  G5_single:   {model.single_head: true}
+  G6_svdb:     {extra_train.enabled: true}
+  G7_norr:     {rr.use_rr: false}
+  G8_tiny:     {model.size: tiny, preprocess.context_out_len: 384, inputs.fs: 128}
+  C_720:       {preprocess.context_len: 720}
+  C_1800:      {preprocess.context_len: 1800}
+  L_wce:       {training.loss: weighted_ce}
+  L_ce:        {training.loss: ce}
+  O_offsets:   {posthoc.offsets: true, eval_only: true}
+ablation_groups:
+  G1: [G1_faithful]
+  G2: [G2_bigru]
+  G3: [G3_last]
+  G4: [G4_d1, G4_d3, G4_u32, G4_u128]
+  G5: [G5_single]
+  G6: [G6_svdb]
+  G7: [G7_norr]
+  G8: [G8_tiny]
+  C: [C_720, C_1800]
+  L: [L_wce, L_ce]
+summary_order: [DEFAULT, G1_faithful, G2_bigru, G3_last, G4_d1, G4_d3, G4_u32, G4_u128, G5_single, G6_svdb,
+                G7_norr, G8_tiny, C_720, C_1800]
+
+literature:
+  - {model: "Guo, Sim, Matuszewski 2019 DenseNet+GRU (DS1+svdb training)", task: "AAMI, per 10-s window",
+     acc: "not reported", macro_f1: "76.42 (our mean of their 4 per-class F1)", se_S: "n/a (F1 60.85)",
+     ppv_S: "n/a", se_V: "n/a (F1 89.51)", source: "Biocybern. Biomed. Eng. 2019 (preprint arXiv:1810.04121)"}

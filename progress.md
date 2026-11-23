@@ -41,8 +41,85 @@
 | Zero-shot (PTB-XL, Chapman) | PVC transfers (Se 78–91%); PAC is moderate; LBBB/RBBB don't. 10-s records hurt the RR features most. |
 | LightGBM (paused) | Grouped CV explains about 97% of the DS1→DS2 gap; best DS2 macro F1 0.423, binary F1 0.519. LBBB/RBBB fail because DS1 has only 2 + 2 such patients. The paper's 0.989 matches our random split only. |
 
+### Evaluation metrics (decided 2026-11-20)
+
+DS2 is about 90% N, so predicting "all normal" already gives ~89.7% accuracy. **Accuracy is a secondary metric.** Lead with:
+
+| Metric | Meaning | Why |
+|---|---|---|
+| **Macro F1** (primary) | Mean of per-class F1 (N, S, V weighted equally) | Only high if every class has both good recall and good precision |
+| **Balanced accuracy** (= macro Se) | Mean per-class sensitivity | Predicting all-normal gives 33% |
+| **Se_S, Se_V** | Fraction of S / V beats caught | Missed arrhythmias (AAMI headline) |
+| **PPV_S, PPV_V** | Fraction of S / V alarms that are real | False alarms; PPV_S is our weakest metric |
+| **MCC / Cohen's κ** | Chance-corrected agreement | Robust single number under imbalance |
+| **PR-AUC per class** | Precision–recall area over all thresholds | Better than ROC-AUC for rare classes |
+| **Confusion matrix** | Where the errors go | e.g. N→S false alarms |
+
+Specificity and ROC-AUC look inflated because of the many N beats; report them but don't rank on them.
+
+### Model ranking (DS2, N/S/V; 2026-11-20)
+
+**Overall = mean(macro F1, balanced accuracy).** Single-seed means unless marked ens; ensembles score about 1–2 points higher.
+
+| # | Model | Overall | Macro F1 | Bal. acc | Se_S | PPV_S | Acc | ESP32 |
+|---|---|---|---|---|---|---|---|---|
+| — | *Paper Model 6* | *92.0* | *92.17* | *91.9* | *81.6* | *82.7* | *98.18* | — |
+| 1 | **1D-CNN p1_best (FZ, 80 epochs)** | **90.9** | **90.27** | 91.5 | 81.2 | **75.0** | **97.63** | ✅ |
+| 1b | 1D-CNN faithful (FZ, 100 epochs) | 90.8 | 90.07 | 91.5 | 80.7 | 74.3 | 97.60 | ✅ |
+| 2 | 1D-CNN faithful arch + patient-wise recipe | 88.4 | 82.23 | 94.5* | 95.6 | 40.9 | 93.97 | ✅ |
+| 3 | 1D-CNN compact + patient-wise recipe | 85.1 | 81.47 | 88.7 | 79.6 | 45.7 | 94.84 | ✅ |
+| 4 | 1D-CNN official P1 (ens) | 84.4 | 77.08 | 91.7 | 87.1 | 32.1 | 91.61 | ⚠ |
+| 5 | LSTM + RR (ens) | 82.4 | 78.21 | 86.6 | 73.7 | 60.6 | 92.86 | ❌ |
+| 6 | 1D-CNN P1 INT8 (single seed) | 82.0 | 74.27 | 89.8 | 85.7 | — | 90.71 | ✅ |
+| 7a | KAN-Former **all-DS1** V1_noctx (new 11-20; 3-seed mean) | 69.1 | 68.28 | 69.8 | 17.1 | 45.2 | 94.94 | ❌ |
+| 7 | KAN-Former Fix B (ens, DS1-train only) | 70.6 | 70.0 | 71.2 | 25.0 | 34.6 | 94.6 | ❌ |
+| 8 | LSTM plain | 64.0 | 62.67 | 65.3 | 13.1 | 23.2 | 92.04 | ❌ |
+| 9 | KAN-Former default (old) | 60.4 | 56.7 | 64.1 | 13.0 | 6.0 | 86.0 | ❌ |
+
+\* Derived from the reported accuracy and Se_S/Se_V.
+
+- **Not ranked:**
+  - C4 per-record RR: ens F1 92.30, PPV_S 84.4. Non-causal, reference only.
+  - LightGBM: 5-class task; DS2 macro F1 0.423.
+- **Pending:**
+  - The all-DS1 KAN-Former (kanformer2).
+  - The combined 1D-CNN `p1_best` (cnn-improve-2, external data + 2-lead + W128 combos K_*).
+  - MCC and PR-AUC for all of them.
+
+### Current status (2026-11-20)
+
+**Finishing now (training done, analysis/reports in progress):**
+- cnn-improve-2: **selection done 11-20 21:50. `HasanML/paper3/configs/p1_best.yaml` = FZ trained for 80 epochs** (the only change that passed the DS1 robustness gate: bootstrap P(ΔF1>0) ≥ 0.8; epoch 80 vs 100 gave ΔF1 +0.69, P = 0.84).
+  - DS2, 5 seeds: acc 97.63 ± 0.25, **macro F1 90.27 ± 0.77**, PREC 89.18, Se N/S/V 98.5/81.2/94.9, PPV_S 75.0.
+  - DS2 ensemble: acc 98.01, F1 91.67, PPV_S 79.1.
+  - Size: 1,267 params, causal, INT8 ~7–10 KB. Models: `1DCNN/improve_E/runs/FZ_E80/full_s{0..4}.keras`.
+  - Best point estimate, not robust: K_XLW (external SVDB+INCART data + 2 leads + 128-sample window), P = 0.73. It isn't deployable on a single lead.
+  - The external data (X_both, ΔF1 +3.1) has a wide CI (−7.8 to +12.6) because there are only 22 DS1 records. Worth revisiting with more seeds or LORO CV.
+  - **Report written:** `reports/cnn-improve.md`.
+  - **Extra metrics, p1_best (5-seed mean / ensemble):** MCC 0.877 / 0.896, balanced acc 91.52 / 92.37, S PR-AUC 82.2 / 87.6.
+  - **External data / 2-lead hurt DS2**, despite their DS1-CV point gains: X_both F1 76.7 / PPV_S 45; K_XLW F1 68.1. The robustness gate correctly rejected them.
+  - **E1:** 3 DS2 records (222, 231, 113) cause 88% of the N→S errors, and those beats really are premature.
+  - **E7 (RR gate):** hurts DS2 (ensemble F1 91.64 → 89.33).
+  - **Open:** S_rand is best on DS2 (ensemble F1 92.16, PPV_S 81.4) but has no DS1 support, so it was not selected. DS1 CV can't reliably rank S-affecting changes; try LORO, more seeds, or an external validation set.
+- kanformer2: **finished computing 11-20 21:51 (negative result).** All-DS1 training did NOT fix S for the KAN-Former.
+  - Best (V1_noctx, chosen on DS1 OOF), 3-seed mean on DS2: acc 94.94, macro F1 68.28, bal. acc 69.8, Se_S 17.1, PPV_S 45.2, Se_V 94.2.
+  - Old Fix B: Se_S 25.
+  - All 6 refit variants land at macro F1 61–69.
+  - teacher_v2 is exported to `paper4/results/teacher_v2/`, but it is not a better S teacher.
+  - The waveform-heavy 1M-param model doesn't learn the S timing cue across patients, unlike the 1.2k-param CNN with its RR branch.
+  - **Report written:** `reports/kanformer2.md`.
+  - **Ensemble DS2:** MCC 74.5, balanced acc 69.1, S PR-AUC 36.7.
+  - **Root cause: DS2 record 232** holds 1,382 of the 1,837 S beats, and the model detects only 55 of them (709 called V, 618 N). DS1 has no record like it, so CV can't select for it. Excluding record 232, Se_S is 41%.
+  - **Screen findings:**
+    - dropping the context window: +5 F1, and 4–5× faster;
+    - MLP head ≈ KAN head;
+    - plain CE beats sampler+focal;
+    - richer RR / RR branch hurt;
+    - z-score is needed.
+  - **Distillation:** teacher_v2 includes out-of-fold DS1 logits. The README says the 1D-CNN ensemble is the better S teacher.
+
 **Next.**
-1. Re-export to the ESP32 and rerun zero-shot with the `p1_faithful` model.
+1. Re-export to the ESP32 and rerun zero-shot with the `p1_best` model (or `p1_faithful` if p1_best doesn't beat it).
 2. E-list experiments for the last ~8 points of PPV_S (E1, E3, E4, E7, E9, E12).
 3. Retrain the KAN-Former on all of DS1.
 4. Correct the old targets in the weekly summary and notes.txt.
@@ -561,32 +638,32 @@ The bottleneck is N beats predicted as S, so most of these experiments target S 
 - DS2 is test only.
 
 **First: understand the errors**
-- [ ] **E1. Per-record error analysis of the N→S false positives.** Find which DS2 records produce them, their RR prematurity, and how they look. If a few records dominate (e.g. sinus arrhythmia or noisy records), the fix is targeted rather than global.
+- [x] **E1.** *(done 11-19: `1DCNN/improve_E/results/E1_errors.md`)* **Per-record error analysis of the N→S false positives.** Find which DS2 records produce them, their RR prematurity, and how they look. If a few records dominate (e.g. sinus arrhythmia or noisy records), the fix is targeted rather than global.
 
 **Architecture and inputs**
 - [x] **E2.** *(done: with the farag-improve recipe the architecture adds sensitivity, not precision (acc 93.97, Se_S 95.6, PPV_S 40.9). Paper-level precision needs Table 3 + the Model 6 recipe = `p1_faithful.yaml`.)* **Exact Table 3 architecture plus the best training recipe** (11 kernels, tanh, 'same' conv over 64 samples, RR Dense 32/16/8 per value). This separates the architecture effect from the training protocol. farag-fidelity is running it.
-- [ ] **E3. Fix the S matched-filter template.** Build it from all AAMI-S beats (A, a, J, S) in the training folds instead of the 'S' symbol, which has 0–2 beats. Also try random initialisation for that one kernel.
-- [ ] **E4. Richer RR features.**
+- [x] **E3.** *(done: no gain. S_aami ΔF1 −1.1, S_rand +0.3, within noise, on DS1 CV)* **Fix the S matched-filter template.** Build it from all AAMI-S beats (A, a, J, S) in the training folds instead of the 'S' symbol, which has 0–2 beats. Also try random initialisation for that one kernel.
+- [x] **E4.** *(done: all 6 causal RR variants HURT, ΔF1 −1.0 to −2.8 on DS1 CV)* **Richer RR features.**
   - Add the pre/post RR ratio, RR relative to the record mean (per-patient normalisation, C4), and the local-window variance of RR.
   - Reason: the LSTM went from PPV_S 23 to 61 just by adding RR features.
-- [ ] **E5. Input variants:** raw + derivative ("both", as in paper Model 4); a 2-lead input (MLII + V1/V5); a longer window (e.g. 96–128 samples, to capture the P wave, which is key for S beats).
+- [x] **E5.** *(done: W128 +0.2 and L2 (2-lead) +1.1 pass the DS1-CV rule; W96 and WP96 within noise)* **Input variants:** raw + derivative ("both", as in paper Model 4); a 2-lead input (MLII + V1/V5); a longer window (e.g. 96–128 samples, to capture the P wave, which is key for S beats).
 - [ ] **E6. Per-record morphology normalisation:** subtract the record's median beat template, or z-score the beat by record statistics. This removes patient identity, which helped LightGBM's V/A classes.
 
 **Decision and post-processing**
-- [ ] **E7. RR prematurity gate.** Only allow an S prediction when the beat is premature (e.g. RR_pre / local mean RR below a threshold chosen on DS1 OOF). Otherwise fall back to the next class. This directly attacks N→S false alarms on regular rhythms.
+- [x] **E7.** *(done: +0.77 OOF F1 but hurts DS2 (ens F1 91.64 → 89.33). Not adopted. N→S errors are genuinely premature beats.)* **RR prematurity gate.** Only allow an S prediction when the beat is premature (e.g. RR_pre / local mean RR below a threshold chosen on DS1 OOF). Otherwise fall back to the next class. This directly attacks N→S false alarms on regular rhythms.
 - [ ] **E8. Two-stage classifier:** P2 binary (N vs abnormal; F1 81.7, PPV 74.6), then a dedicated S-vs-V classifier on the abnormal beats only.
-- [ ] **E9. Model ensembles across families:** average the CNN, LSTM+RR (PPV_S 60.6) and LightGBM probabilities, with weights chosen on DS1 OOF. Cheap, since all the models already exist.
+- [x] **E9.** *(done: negative. Adding LSTM+RR hurts DS2; LightGBM excluded by decision)* **Model ensembles across families:** average the CNN, LSTM+RR (PPV_S 60.6) and LightGBM probabilities, with weights chosen on DS1 OOF. Cheap, since all the models already exist.
 
 **Validation protocol**
-- [ ] **E10. Leave-one-record-out (or 11-fold grouped) CV** instead of 5-fold. Record 209 alone holds 383 of the 944 S beats, so 5-fold OOF is very noisy and the epoch and threshold choices suffer.
-- [ ] **E11. A learning-rate schedule in the refit** (cosine, or the CV-chosen ReduceLROnPlateau trajectory). The refit currently uses a constant LR.
+- [x] **E10.** *(done: `results/E10_epochs.md`; fixed 100 epochs kept)* **Leave-one-record-out (or 11-fold grouped) CV** instead of 5-fold. Record 209 alone holds 383 of the 944 S beats, so 5-fold OOF is very noisy and the epoch and threshold choices suffer.
+- [x] **E11.** *(done: cosine LR ΔF1 −1.0, no gain)* **A learning-rate schedule in the refit** (cosine, or the CV-chosen ReduceLROnPlateau trajectory). The refit currently uses a constant LR.
 
 **More data (no DS2 used)**
-- [ ] **E12. Add training patients with S beats from other annotated databases**, resampled to 360 Hz: INCART (257 Hz, 75 records, beat-annotated) and the MIT-BIH Supraventricular Arrhythmia DB (78 records, many S beats). Data was the biggest lever so far (149 → 944 S beats gave Se_S 35 → 85). Train on MIT-BIH DS1 + external, then test on DS2.
-- [ ] **E13. Re-test augmentation**, but only label-preserving physiological variants: small time-warp, baseline wander, amplitude drift. The earlier Exp3 used OOD noise and hurt.
+- [x] **E12.** *(done: best DS1-CV point estimate (X_both ΔF1 +3.1), but not robust (bootstrap P = 0.67) and it **hurts DS2** (F1 76.7, PPV_S 45). Not adopted.)* **Add training patients with S beats from other annotated databases**, resampled to 360 Hz: INCART (257 Hz, 75 records, beat-annotated) and the MIT-BIH Supraventricular Arrhythmia DB (78 records, many S beats). Data was the biggest lever so far (149 → 944 S beats gave Se_S 35 → 85). Train on MIT-BIH DS1 + external, then test on DS2.
+- [x] **E13.** *(done: time-warp and baseline wander HURT, ΔF1 −0.4 / −1.5)* **Re-test augmentation**, but only label-preserving physiological variants: small time-warp, baseline wander, amplitude drift. The earlier Exp3 used OOD noise and hurt.
 
 **Capacity and edge budget**
-- [ ] **E14. Slightly larger student:** 16–24 kernels, 2 conv layers. Check whether capacity limits S precision, while staying within the ESP32 budget (< ~20 KB flash, < 8 KB arena; the current model is 7 KB / 3.4 KB).
+- [x] **E14.** *(done: bigger models HURT. F16 −5.6, F24 −2.7, 2 conv layers −1.4)* **Slightly larger student:** 16–24 kernels, 2 conv layers. Check whether capacity limits S precision, while staying within the ESP32 budget (< ~20 KB flash, < 8 KB arena; the current model is 7 KB / 3.4 KB).
 - [ ] **E15. Knowledge distillation from the KAN-Former**: on hold (D1) until the KAN-Former finishes.
 
 Suggested order: E1 → E3/E4/E7 (cheap) → E9 → E12 → the rest.

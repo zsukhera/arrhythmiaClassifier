@@ -1,0 +1,136 @@
+# paper10: Simple KAN (pure Kolmogorov-Arnold network on beat features). No inter-patient KAN paper exists;
+#   method from Z. Liu et al., "KAN: Kolmogorov-Arnold Networks," ICLR 2025, arXiv:2404.19756.
+# DEFAULT = recommended configuration; `ablations:` = tested against it.
+# ASSUMPTION = a detail no source gives.  DS2 is never used to choose anything.
+title: paper10 SimpleKAN
+seeds: [0, 1, 2, 3, 4]
+pipeline: standard
+
+task: {name: multiclass, classes: 5, binary_def: aami}
+
+data:
+  data_dir: data/mitdb
+  local_mirrors: [../../datasets/mitbih/mitdb, ../paper3/data/mitdb, ../paper4/data/mitdb]
+  lead: MLII
+  fs: 360
+  exclude_records: ["102", "104", "107", "217"]
+  ds1_split: farag
+
+preprocess:
+  mode: project
+  filter: bandpass
+  bandpass_low_hz: 0.5
+  bandpass_high_hz: 40.0
+  bandpass_order: 4
+  normalisation: zscore
+  window: fixed                    # 90 / 166 = 256 samples, R at index 90 (fiducials and PCA use it)
+  fixed_before: 90
+  fixed_after: 166
+  context_len: 0
+
+rr: {local_window: 10, global_window: 400, use_rr: true}
+
+features:
+  group: all                       # rr | rr_morph | rr_pca | all (DEFAULT, 6 + 20 + 16 = 42) | raw (K4: 64 + 6)
+  n_pca: 16                        # PCA fitted on DS1-train beats only
+  clip: 3.0                        # standardise (DS1-train stats) -> clip [-3, 3] -> / 3 -> [-1, 1]
+
+inputs:
+  seq_len: 1
+  seq_keys: []
+  point_keys: [feats]
+  fs: 360
+
+model:
+  head: kan                        # kan | mlp (same widths) | mlp_matched (same params)  (K1)
+  widths: [32, 16]                 # 42 -> 32 -> 16 -> K; K2 single layer: []
+  grid: 5
+  spline_order: 3
+  between: layernorm_tanh          # layernorm_tanh (keeps activations in [-1, 1]) | layernorm (literal)
+  reg_weight: 1.0e-4               # L1 + entropy of the spline activations ([A])
+  entropy_weight: 1.0
+  grid_extend: {enabled: true, epoch: 100, new_grid: 10}
+
+prune: {enabled: true, tolerance: 0.01}     # K6: smallest net within 1 point of DS1-val macro-F1
+lightgbm_reference: true
+export_c: false                    # --export-c: write results/runs/<cfg>/seed<k>/kan_lut.h
+
+training:
+  loss: focal
+  focal_gamma: 2.0
+  alpha_mode: sqrt
+  alpha_from: sampled
+  sampler: balanced
+  caps: {S: 0.30, V: 0.30, F: 0.05, Q: 0.01}
+  batch_size: 512                  # prompt override (small model, fast)
+  optimizer: adamw
+  lr: 1.0e-3
+  weight_decay: 1.0e-4             # prompt override
+  schedule: cosine
+  warmup_epochs: 3
+  max_epochs: 200                  # prompt override
+  min_epochs: 101                  # never stop before the grid extension at epoch 100
+  patience: 15
+  select_metric: macro_f1_sel
+  grad_clip: 1.0
+  mixed_precision: false           # tiny model: fp32 everywhere (also matches the LUT export)
+  ema_decay: 0
+
+augmentation:
+  enabled: false                   # features are precomputed; signal augmentations do not apply
+
+posthoc:
+  T_init: 1.5
+  offsets: false
+  offset_grid: [-2.0, -1.0, -0.5, 0.0, 0.5, 1.0, 2.0]
+  offset_rounds: 2
+
+distillation: {temperatures: [1, 2, 4], save_ds2: true}
+
+search:
+  n_trials: 20
+  n_folds: 5
+  max_epochs: 60
+  space:
+    - {key: training.lr, type: float, low: 3.0e-4, high: 3.0e-3, log: true}
+    - {key: model.grid, type: categorical, choices: [3, 5, 8]}
+    - {key: model.reg_weight, type: float, low: 1.0e-5, high: 1.0e-3, log: true}
+
+compute: {device: auto, deterministic: true, cpu_workers: 0, eval_batch: 4096}
+output: {out_dir: results}
+
+quick_records: {train: ["106", "118"], val: ["201", "208"], test: ["100", "232"]}
+quick_ablations: [K1_mlp, K1_mlp_matched, K2_single, K4_raw]
+quick_overrides: {model.grid_extend.epoch: 1, training.min_epochs: 0}
+
+ablations:
+  K1_mlp:         {model.head: mlp, training.min_epochs: 0}
+  K1_mlp_matched: {model.head: mlp_matched, training.min_epochs: 0}
+  K2_single:      {model.widths: []}
+  K3_g3:          {model.grid: 3, model.grid_extend.new_grid: 6}
+  K3_g8:          {model.grid: 8, model.grid_extend.new_grid: 16}
+  K3_noext:       {model.grid_extend.enabled: false, training.min_epochs: 0}
+  K3_g3_noext:    {model.grid: 3, model.grid_extend.enabled: false, training.min_epochs: 0}
+  K3_g8_noext:    {model.grid: 8, model.grid_extend.enabled: false, training.min_epochs: 0}
+  K4_raw:         {features.group: raw}
+  K5_rr:          {features.group: rr}
+  K5_rr_morph:    {features.group: rr_morph}
+  K5_rr_pca:      {features.group: rr_pca}
+  L_wce:          {training.loss: weighted_ce}
+  L_ce:           {training.loss: ce}
+  O_offsets:      {posthoc.offsets: true, eval_only: true}
+ablation_groups:
+  K1: [K1_mlp, K1_mlp_matched]
+  K2: [K2_single]
+  K3: [K3_g3, K3_g8, K3_noext, K3_g3_noext, K3_g8_noext]
+  K4: [K4_raw]
+  K5: [K5_rr, K5_rr_morph, K5_rr_pca]
+  L: [L_wce, L_ce]
+summary_order: [DEFAULT, K1_mlp, K1_mlp_matched, K2_single, K3_g3, K3_g8, K3_noext, K3_g3_noext, K3_g8_noext,
+                K4_raw, K5_rr, K5_rr_morph, K5_rr_pca]
+
+literature:
+  - {model: "MAK-Net, Zhao et al. 2025 (CNN+BiGRU+KAN)", task: "AAMI 5-class, 60/20/20 BEAT split (not inter-patient)",
+     acc: 99.80, macro_f1: 98.88, se_S: "n/a", ppv_S: "n/a", se_V: "n/a", source: "Sensors 25(13):3928 (not comparable)"}
+  - {model: "Jain & Yadav 2025 DenseKAN on Kaggle features", task: "5-class, split not stated (not comparable)",
+     acc: "93 (97 with LSTM)", macro_f1: "n/a", se_S: "n/a", ppv_S: "n/a", se_V: "n/a", source: "GreenAI 2025"}

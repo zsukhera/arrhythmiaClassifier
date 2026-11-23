@@ -1,0 +1,166 @@
+# paper6: Bidirectional RNN (CNN + BiLSTM beat-sequence tagger), adapted from
+#   S. Mousavi, F. Afghah, ICASSP 2019, pp. 1308-1312, arXiv:1812.07421.
+# DEFAULT = recommended configuration; `ablations:` = tested against it.
+# ASSUMPTION = a detail the paper does not give.  DS2 is never used to choose anything.
+title: paper6 BiRNN tagger
+seeds: [0, 1, 2, 3, 4]
+pipeline: standard
+
+task: {name: multiclass, classes: 5, binary_def: aami}     # --classes 4/3, --task binary --binary-def raw
+
+data:
+  data_dir: data/mitdb
+  local_mirrors: [../../datasets/mitbih/mitdb, ../paper3/data/mitdb, ../paper4/data/mitdb]
+  lead: MLII                    # by NAME: record 114 has its leads swapped
+  fs: 360
+  exclude_records: ["102", "104", "107", "217"]
+  ds1_split: farag              # DS1-train = records < 200, DS1-val = records >= 200
+
+preprocess:
+  mode: project                 # project | paper (no filter + per-beat [0,1] min-max, Mousavi)
+  filter: bandpass              # 0.5-40 Hz Butterworth 4, zero phase
+  bandpass_low_hz: 0.5
+  bandpass_high_hz: 40.0
+  bandpass_order: 4
+  normalisation: zscore         # per beat, own mean/std
+  window: rr_mid                # ASSUMPTION: mid previous RR -> mid next RR, resampled to 280 | fixed (90/166)
+  beat_len: 280                 # the paper resizes every beat to 280 samples
+  fixed_before: 90
+  fixed_after: 166
+  context_len: 0
+
+rr: {local_window: 10, global_window: 400, use_rr: true}
+
+inputs:
+  seq_len: 11                   # ASSUMPTION: 5 before, the beat, 5 after (the paper gives no length)
+  seq_keys: [beats, rr]
+  point_keys: []
+  eval_windows: centre          # centre (DEFAULT) | average (softmax mean over all windows holding the beat)
+  fs: 360
+
+model:
+  cell: lstm                    # lstm (DEFAULT) | gru | rnn (tanh, the paper's literal wording)
+  bidirectional: true
+  layers: 2                     # ASSUMPTION (depth not given)
+  hidden: 128                   # per direction (ASSUMPTION)
+  enc_dropout: 0.2              # between stacked layers
+  kernel: default               # 10/5/3 (paper figure) | paper = 2/2/2 (paper text)
+  cnn_bn: true                  # our addition (stable training); ablation N_nobn
+  emb_dim: 128
+  head_hidden: 64
+  head_dropout: 0.3
+  decoder: none                 # none = tagger (DEFAULT) | lstm = paper-faithful seq2seq decoder (M)
+  dec_hidden: 256
+  label_emb_dim: 16
+  decoder_input: label          # label (paper) | label+enc
+  causal: false
+
+decoding:                       # only used by the M decoder
+  tf_schedule: scheduled        # p_tf decays linearly 1.0 -> 0.0 over max_epochs
+  tf_start: 1.0
+  tf_end: 0.0
+  tf_decay_frac: 1.0
+
+training:
+  loss: focal                   # focal (gamma 2) | weighted_ce | ce
+  focal_gamma: 2.0
+  alpha_mode: sqrt              # (1/freq)^0.5, normalised; full inverse frequency destroys N/S PPV
+  alpha_from: sampled           # frequencies the loss actually sees after the sampler (paper4 bugfix)
+  sampler: balanced             # capped class-balanced batches (by centre beat) | natural
+  caps: {S: 0.30, V: 0.30, F: 0.05, Q: 0.01}    # S/V caps from the recipe; F/Q because DS1-train has 13 F / 2 Q
+  batch_size: 128               # windows (x 11 beats)
+  optimizer: adamw
+  lr: 1.0e-3
+  weight_decay: 1.0e-2
+  schedule: cosine
+  warmup_epochs: 3
+  max_epochs: 100
+  patience: 15
+  select_metric: macro_f1_sel   # DS1-val macro-F1 over N,S,V,F
+  grad_clip: 1.0
+  mixed_precision: true
+  centre_weight: 2.0            # loss on all 11 positions, centre beat 2x
+  ema_decay: 0
+
+augmentation:
+  enabled: true
+  p: 0.5
+  amplitude_range: [0.8, 1.2]
+  noise_snr_db: [20, 35]
+  bw_freq_range: [0.1, 0.5]
+  bw_amp_max: 0.1
+  time_shift: 10
+  rr_jitter: 0.03
+  rr_seq_jitter: 0.0
+
+smote:                          # ablation B5 only
+  enabled: false
+  k: 5
+  ratio: 0.25                   # ASSUMPTION: each minority class -> 25 % of the majority count
+  phase1_epochs: 100
+  phase2_epochs: 100
+
+posthoc:
+  T_init: 1.5
+  offsets: false
+  offset_grid: [-2.0, -1.0, -0.5, 0.0, 0.5, 1.0, 2.0]
+  offset_rounds: 2
+
+distillation: {temperatures: [1, 2, 4], save_ds2: true}
+
+search:
+  n_trials: 20
+  n_folds: 5
+  max_epochs: 30
+  space:
+    - {key: training.lr, type: float, low: 3.0e-4, high: 3.0e-3, log: true}
+    - {key: training.weight_decay, type: float, low: 1.0e-3, high: 1.0e-1, log: true}
+    - {key: model.head_dropout, type: float, low: 0.1, high: 0.5}
+    - {key: model.hidden, type: categorical, choices: [64, 128, 192]}
+
+compute: {device: auto, deterministic: true, cpu_workers: 0, eval_batch: 512}
+output: {out_dir: results}
+
+quick_records: {train: ["106", "118"], val: ["201", "208"], test: ["100", "232"]}
+quick_ablations: [B1_uni, B5_smote, B7_causal, M_seq2seq, E_average, O_offsets]
+quick_overrides: {smote.phase1_epochs: 2, smote.phase2_epochs: 2}
+
+ablations:
+  B1_uni:        {model.bidirectional: false, model.hidden: 256}    # same total hidden size
+  B2_rnn:        {model.cell: rnn}
+  B2_gru:        {model.cell: gru}
+  B3_L1:         {inputs.seq_len: 1}
+  B3_L3:         {inputs.seq_len: 3}
+  B3_L5:         {inputs.seq_len: 5}
+  B3_L21:        {inputs.seq_len: 21}
+  B4_d1:         {model.layers: 1}
+  B4_d3:         {model.layers: 3}
+  B5_smote:      {pipeline: smote, smote.enabled: true}
+  B6_norr:       {rr.use_rr: false}
+  B7_causal:     {model.causal: true, model.bidirectional: false, model.hidden: 256}
+  M_seq2seq:     {model.decoder: lstm, training.optimizer: rmsprop, training.lr: 1.0e-3, training.batch_size: 20,
+                  training.max_epochs: 300, training.schedule: constant, training.warmup_epochs: 0}
+  E_average:     {inputs.eval_windows: average, eval_only: true}
+  P_paperprep:   {preprocess.mode: paper}
+  W_fixed256:    {preprocess.window: fixed}
+  N_nobn:        {model.cnn_bn: false}
+  K_kernel2:     {model.kernel: paper}
+  L_wce:         {training.loss: weighted_ce}
+  L_ce:          {training.loss: ce}
+  O_offsets:     {posthoc.offsets: true, eval_only: true}
+ablation_groups:
+  B1: [B1_uni]
+  B2: [B2_rnn, B2_gru]
+  B3: [B3_L1, B3_L3, B3_L5, B3_L21]
+  B4: [B4_d1, B4_d3]
+  B5: [B5_smote]
+  B6: [B6_norr]
+  B7: [B7_causal]
+  M: [M_seq2seq]
+  L: [L_wce, L_ce]
+summary_order: [DEFAULT, B1_uni, B2_rnn, B2_gru, B3_L1, B3_L3, B3_L5, B3_L21, B4_d1, B4_d3, B5_smote, B6_norr,
+                B7_causal, M_seq2seq, E_average]
+
+literature:
+  - {model: "Mousavi & Afghah 2019 seq2seq", task: "3-class N,S,V", acc: "\"ACC\" 99.53 (OvR; plain <= ~99.3)",
+     macro_f1: "not reported", se_S: 88.94, ppv_S: 92.57, se_V: 99.94, source: "ICASSP 2019 Table III"}

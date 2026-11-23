@@ -1,0 +1,10 @@
+.venv/
+data/
+results/cache/
+results/checkpoints/
+results/quick/
+results/search/
+*.pt
+*.onnx
+*.ts
+__pycache__/

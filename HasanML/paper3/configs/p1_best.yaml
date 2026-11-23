@@ -1,0 +1,126 @@
+# p1_best (cnn-improve-2, 2026-11-20): FZ (p1_faithful) trained for 80 epochs with a constant LR.
+#  Selected on DS1 5-fold grouped CV (cv5 OOF) only; DS2 is test only.  See reports/cnn-improve.md.
+#  - No architecture/input/data change passed the DS1 robustness gate (record-cluster bootstrap
+#    P(dF1>0) >= 0.8); the best point estimate (K_XLW = external SVDB+INCART data + 2 leads + 128-sample
+#    window) had P = 0.73 and is not deployable on one lead.
+#  - Epoch 80 vs 100 on cv5 OOF: dF1 +0.69 +- 0.24 (3 seeds), bootstrap P = 0.84; cv11 OOF also peaks at 70-80.
+#  - Causal (past RR + 1 next beat for post-RR, as FZ), 1,267 params, INT8 PTQ ~10.2 KB .tflite (frozen-graph
+#    converter; farag-export measured 7 KB for FZ), activation peak ~1.4 KB.
+#  - Fixed 80 epochs, no ReduceLROnPlateau, no best-weight restore = exactly the improve_E training
+#    (1DCNN/improve_E/e.py variant FZ_E80; it reproduces the FZ epoch-80 checkpoint bit-for-bit on DS2).
+#  - Saved models (box): 1DCNN/improve_E/runs/FZ_E80/full_s{0..4}.keras (DS2 probs in full_s*.npz).
+# DS2 (5 seeds): acc 97.63 +- 0.25, macro F1 90.27 +- 0.77, PREC 89.18, Se N/S/V 98.5/81.2/94.9, PPV_S 75.0;
+#   ensemble acc 98.01, F1 91.67, PPV_S 79.1.  Paper Model 6: 98.18 / 92.17 / Se 99.1/81.6/95.0 / PPV_S 82.7.
+seeds:
+- 0
+- 1
+- 2
+- 3
+- 4
+- 5
+- 6
+- 7
+- 8
+- 9
+data:
+  data_dir: data/mitdb
+  local_mirrors:
+  - ../../datasets/mitbih/mitdb
+  lead: MLII
+  fs_original: 360
+  fs_target: 128
+  exclude_records:
+  - '102'
+  - '104'
+  - '107'
+  - '217'
+  train_records: ds1_all
+preprocess:
+  segment_samples: 64
+  before_r: 32
+  after_r: 32
+  filter: none
+  bandpass_low_hz: 0.5
+  bandpass_high_hz: 40.0
+  bandpass_order: 4
+  normalization: z-score
+input:
+  mode: derivative
+  nk: 32
+  crop_input: false
+rr:
+  local_window: 80
+  global_window: 400
+  use_post_rr: true
+  n_features: 4
+templates:
+  source: ds1_all
+  n_templates: 13
+  sub_classes:
+  - N
+  - L
+  - R
+  - e
+  - j
+  - A
+  - a
+  - J
+  - S
+  - V
+  - E
+  - F
+  - Q
+  min_beats: 5
+  normalize_l2: true
+  match_classes: true
+  recompute_per_variant: true
+model:
+  padding: same
+  activation: relu
+  rr_dense_units:
+  - 16
+  - 16
+  - 16
+  use_bias: true
+  arch: table3
+training:
+  loss: categorical_crossentropy
+  optimizer: adam
+  lr: 0.001
+  lr_reduce_factor: 0.5
+  lr_reduce_patience: 5
+  lr_min: 1.0e-05
+  batch_size: 512
+  max_epochs: 80
+  lr_schedule: none
+  early_stop_patience: 1000
+  restore_best_weights: false
+  class_weight: none
+task:
+  name: multiclass
+  classes: 3
+  init: mf_trainable
+  binary_def: aami
+binary:
+  threshold_strategy: val_f1
+  threshold_start: 0.01
+  threshold_stop: 0.99
+  threshold_step: 0.01
+export:
+  representative_beats: 500
+  pruning_sparsity: 0.5
+  pruning_begin_step: 0
+  pruning_end_step: 300
+  pruning_frequency: 100
+compute:
+  device: auto
+  mixed_precision: false
+  deterministic: true
+  cpu_workers: auto
+  tf_intra_threads: 0
+  tf_inter_threads: 0
+output:
+  results_dir: results
+  cache_dir: results/cache
+  figures_dir: results/figures
+  plot_templates: true

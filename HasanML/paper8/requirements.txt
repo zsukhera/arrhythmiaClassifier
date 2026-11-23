@@ -1,0 +1,21 @@
+# paper8: GRU (DenseNet-1D + GRU with attention)
+# Python 3.10-3.12.  Versions pinned to the set the shared core was run with (paper11); this folder is not run yet.
+# GPU: install the CUDA build of torch first, e.g.
+#   pip install torch==2.5.1 --index-url https://download.pytorch.org/whl/cu121
+# Colab: torch is preinstalled; `pip install -r requirements.txt` adds the rest
+# (it keeps Colab's torch if it is >= 2.1).
+numpy==1.26.4
+scipy==1.13.1
+wfdb==4.1.2
+scikit-learn==1.5.2
+pandas==2.2.3
+matplotlib==3.9.2
+pyyaml==6.0.2
+torch>=2.1,<2.7        # tested with 2.5.1 (CPU)
+lightgbm==4.5.0         # RR-only sanity check
+optuna==4.1.0           # --search
+thop==0.1.1.post2209072238   # FLOPs
+onnx==1.17.0
+onnxruntime==1.20.1
+pytest==8.3.3
+# optional: pytorch-crf==0.7.2 (not needed: src/model.py has its own CRF)

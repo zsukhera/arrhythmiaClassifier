@@ -1,0 +1,140 @@
+FYP WEEKLY SUMMARY — 18 Nov 2026 to 25 Nov 2026 (as of 22 Nov)
+Zain Ul Arifeen Sukhera
+=====================================================================
+
+OVERVIEW
+--------
+Main achievements this week:
+  - Farag 2023 (paper3) is now reproduced. Our best config, p1_best, gets
+    DS2 acc 97.63 / macro F1 90.27. The paper's Model 6 gets
+    98.18 / 92.17. Last week we were at 91.61 / 77.08.
+  - The paper targets were corrected. The paper's 98.18 is plain accuracy.
+    SVEB Se 85.3 / VEB Se 96.34 belong to Model 1, not Model 6.
+  - We ran 9 agents in parallel on the GPU box (18-19 Nov), then 2 more
+    (19-20 Nov). They covered every remaining ML task except knowledge
+    distillation. Each agent's report is in reports/<agent>.md.
+  - The KAN-Former (paper4) was trained for the first time, after
+    10 bug fixes. It is still far behind on S beats, so it is not yet
+    a useful distillation teacher.
+  - New baselines: LSTM, zero-shot tests on PTB-XL and Chapman, and
+    the ESP32 INT8 export.
+  - LightGBM: patient-grouped CV finished. LightGBM is now paused
+    (decided 19 Nov).
+
+Training box: CUDA works on the RTX 4000 Ada since the 16 Nov reboot.
+The PyTorch models (LSTM, KAN-Former) use the GPU. The TF 1D-CNN runs
+still use the CPU, with many single-thread workers in parallel.
+
+
+1. 1D-CNN — Farag 2023 replication (HasanML/paper3/)
+---------------------------------------------------
+Gap analysis (farag-gap):
+  - Our test set matches the paper exactly: DS2 N/S/V = 44,259 / 1,837 /
+    3,221. The data is not the cause of the gap.
+  - The real gap was precision (PPV_S 32 vs 82.7), not sensitivity.
+  - Our P1 used class weights, so it compares to Model 2, not Model 6.
+
+Fidelity fixes (farag-fidelity). Three changes closed the gap:
+  1. Train on all of DS1. The paper's "more than 50K examples" means
+     all of DS1. With only records < 200 (149 S beats), Se_S = 0.
+  2. Use the exact Table 3 architecture: 64-sample input, 11 kernels,
+     BN + tanh, and a per-value RR Dense 32/16/8 stack (1,267 params,
+     the same count as the paper).
+  3. z-score each segment, with no class weights and at most 100 epochs.
+  This gives configs/p1_faithful.yaml (FZ).
+
+Section-E experiments (cnn-improve, 23 variants, DS1 grouped CV only):
+  - No input, architecture or data change passed the robustness gate
+    (record-cluster bootstrap, P(dF1 > 0) >= 0.8).
+  - External SVDB+INCART data and the 2-lead input looked best on DS1 CV,
+    but they collapse on DS2 (F1 76.7 / 68.1). The gate rejected them,
+    which was the right call.
+  - Richer RR features, cosine LR, augmentation, bigger models and the
+    RR prematurity gate all hurt or gave no gain.
+  - E1: 3 DS2 records (222, 231, 113) cause 88% of the N->S errors.
+    Those beats really are premature.
+  - The only change that passed: train for 80 epochs instead of 100.
+    -> configs/p1_best.yaml
+
+  DS2 (N/S/V)             Acc     MacF1   Se_S   PPV_S  Se_V   MCC
+  Official P1 (last wk)   91.61   77.08   87.1   32.1   96.5   —
+  p1_faithful (5 seeds)   97.60   90.07   80.7   74.3   95.3   —
+  p1_best (5 seeds)       97.63   90.27   81.2   75.0   94.9   0.877
+  p1_best ensemble        98.01   91.67   —      79.1   —      0.896
+  Paper Model 6           98.18   92.17   81.6   82.7   95.0   —
+
+  Main lesson: DS1 grouped CV can't reliably rank changes that affect
+  the S class. DS1 has only about 1,000 S beats, mostly from a few
+  patients (record 209 alone has 41%).
+
+Binary variants and ESP32 export (farag-export):
+  - P2 binary (N vs arrhythmia), improved ensemble: F1 81.7, AUC 0.978.
+  - INT8 post-training quantisation loses nothing. The model needs about
+    7 KB flash and at most 3.4 KB RAM. C headers are in 1DCNN/export/.
+  - The export still uses the old P1 model. It has not yet been redone
+    with p1_best.
+
+
+2. KAN-Former teacher (HasanML/paper4/)
+--------------------------------------
+First training (kanformer):
+  - Fixed 10 bugs. As written, the KAN forward pass crashed, and the
+    sampler and focal loss corrected for class imbalance twice. All
+    39 tests now pass.
+  - Best result (Fix B, 3-class DS2): acc 94.6, macro F1 70.0,
+    Se_S 25.0, PPV_S 34.6.
+  - Teacher soft labels were exported, plus ONNX and TorchScript files.
+
+All-DS1 retrain (kanformer2). This is a negative result:
+  - V1_noctx, 3-seed mean: acc 94.94, macro F1 68.3, Se_S 17.1.
+  - Root cause: DS2 record 232 holds 1,382 of the 1,837 S beats, and
+    the model finds only 55 of them. DS1 has no record like it.
+  - What helped on DS1 CV: dropping the context window (+5 F1, and 4-5x
+    faster), plain cross-entropy instead of sampler + focal loss, and
+    the z-score. The KAN head performs the same as an MLP head.
+  - teacher_v2 is exported, with out-of-fold DS1 logits. The 1D-CNN
+    ensemble is still the better teacher for S.
+
+
+3. Other baselines
+------------------
+LSTM (Conv-BiLSTM, 193k params):
+  - On the leaky random split: acc 99.5. This tells us little.
+  - On DS1/DS2 the plain LSTM misses S (Se_S 7-13%).
+  - Adding RR features gives an ensemble macro F1 of 78.2 with
+    PPV_S 60.6. That is still well below the 1D-CNN.
+  - LBBB and RBBB fail across patients, the same as with LightGBM.
+
+Zero-shot (PTB-XL 8,226 records, Chapman 8,541 records, lead II, 10 s):
+  - PVC transfers well (CNN Se 85 / 78%). PAC transfers moderately
+    (Se 72-76%). LBBB and RBBB do not transfer.
+  - On 10-s records the RR features have little history, which hurts.
+
+LightGBM (now paused):
+  - Patient-grouped CV explains the CV vs DS2 gap. The same params score
+    macro F1 0.986 with beat-level CV, 0.406 with grouped CV, and 0.388
+    on DS2.
+  - Re-tuning with grouped CV: DS2 macro F1 0.423. Binary F1 0.519.
+  - LBBB/RBBB failure is structural. DS1 has only 2 + 2 such patients,
+    and their beats are easy to tell apart from DS2's (AUC 0.99999).
+
+
+4. Evaluation protocol (decided 20 Nov)
+---------------------------------------
+  - DS2 is about 90% N beats, so accuracy is now a secondary metric.
+  - Primary metric: macro F1. Also reported: balanced accuracy,
+    Se/PPV for S and V, MCC, PR-AUC per class, and the confusion matrix.
+  - Ranking score = mean(macro F1, balanced accuracy).
+  - Ranking: 1D-CNN p1_best 90.9 > LSTM+RR 82.4 > KAN-Former 69-71.
+    The paper's Model 6 scores 92.0.
+
+
+NEXT STEPS
+----------
+  1. Re-export to the ESP32 and rerun zero-shot with p1_best.
+  2. Remaining E-list items: E6 (per-record morphology normalisation)
+     and E8 (two-stage N vs abnormal, then S vs V).
+  3. Better validation for S: leave-one-record-out CV, more seeds, or an
+     external validation set. Then revisit S_rand (DS2 ensemble F1 92.16).
+  4. Knowledge distillation, with the 1D-CNN ensemble as the S teacher.
+  5. Hardware and system integration on the ESP32.
