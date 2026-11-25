@@ -19,6 +19,10 @@
 #     validation, test and the saved model.
 #   * a checkpoint (model, optimiser, scheduler, EMA, RNG states, early-stopping
 #     state) is written every epoch and the run resumes from it automatically.
+#   * fixed_epochs = E (all-DS1 refit, runner protocol all_ds1): no early stopping,
+#     train exactly E epochs on the cosine schedule of max_epochs (the same lr
+#     trajectory as the CV folds that chose E) and keep the LAST weights; the
+#     validation split may then be None (no per-epoch evaluation).
 #   * the data live on the device (beatdata.SplitTensors), so no DataLoader is
 #     needed; batches are gathered by index.
 
@@ -238,7 +242,9 @@ def train_one(cfg: dict, model, train_split, val_split, run_dir: Path, device: t
             epoch_hook.restore(model, json.load(open(done)).get("hook_state"))
         model.load_state_dict(torch.load(run_dir / "best.pt", map_location=device, weights_only=True))
         return json.load(open(done))
-    tr, va = make_tensors(train_split, device, cfg), make_tensors(val_split, device, cfg)
+    fixed = int(t.get("fixed_epochs") or 0)
+    tr = make_tensors(train_split, device, cfg)
+    va = make_tensors(val_split, device, cfg) if val_split is not None else None
     ytr = train_split.y
     caps = caps_index(t, names)
     use_sampler = train_ids is None and t.get("sampler", "balanced") == "balanced"
@@ -305,7 +311,8 @@ def train_one(cfg: dict, model, train_split, val_split, run_dir: Path, device: t
     dcfg = cfg.get("decoding", {})
     fs = float(cfg.get("inputs", {}).get("fs", 360.0))
     min_ep = int(t.get("min_epochs", 0))
-    while state["epoch"] < E and (state["bad"] < int(t["patience"]) or state["epoch"] < min_ep):
+    stop_at = min(fixed, E) if fixed else E
+    while state["epoch"] < stop_at and (fixed or state["bad"] < int(t["patience"]) or state["epoch"] < min_ep):
         ep = state["epoch"]
         t0 = time.time()
         if epoch_hook is not None:
@@ -361,13 +368,20 @@ def train_one(cfg: dict, model, train_split, val_split, run_dir: Path, device: t
             tot += float(loss.detach())
             nb += 1
         evm = ema.shadow if ema is not None else model
-        vlg = infer(evm, va, cfg)
-        vm = score(vlg, val_split.y, names)
-        mv = val_split.y >= 0
-        with torch.no_grad():
-            vloss = float(loss_fn(torch.from_numpy(vlg[mv]).to(device), torch.from_numpy(val_split.y[mv]).to(device)))
-        cur = vloss if minimise else vm[sel_key]
-        better = cur < state["best"] - 1e-6 if minimise else cur > state["best"] + 1e-6
+        if va is not None:
+            vlg = infer(evm, va, cfg)
+            vm = score(vlg, val_split.y, names)
+            mv = val_split.y >= 0
+            with torch.no_grad():
+                vloss = float(loss_fn(torch.from_numpy(vlg[mv]).to(device),
+                                      torch.from_numpy(val_split.y[mv]).to(device)))
+            cur = vloss if minimise else vm[sel_key]
+        else:
+            vm, vloss, cur = {"macro_f1_sel": float("nan"), "accuracy": float("nan")}, float("nan"), float("nan")
+        if fixed:
+            better = True                       # fixed-epoch refit: the last epoch's weights are kept
+        else:
+            better = cur < state["best"] - 1e-6 if minimise else cur > state["best"] + 1e-6
         sec = time.time() - t0
         row = {"epoch": ep, "loss": tot / max(nb, 1), "lr": sched.get_last_lr()[0], "p_tf": p_tf,
                "val_loss": vloss, "val_sel": vm["macro_f1_sel"], "val_acc": vm["accuracy"],
@@ -387,14 +401,15 @@ def train_one(cfg: dict, model, train_split, val_split, run_dir: Path, device: t
                     "scaler": scaler.state_dict() if scaler else None, "gen": gen.get_state(),
                     "rng": rng.bit_generator.state, "state": state}, last)
         if verbose:
+            vtxt = fmt_row(vm, names) if va is not None else "no val (fixed-epoch refit)"
             print(f"[{run_dir.parent.name}/{run_dir.name}] ep {ep:3d} loss {row['loss']:.4f} val_loss {vloss:.4f} "
-                  f"| {fmt_row(vm, names)} | {sec:.0f}s", flush=True)
+                  f"| {vtxt} | {sec:.0f}s", flush=True)
             if len(state["history"]) == 1:
-                print(f"  time/epoch ~{sec:.0f}s (<= {E} epochs ~{sec * E / 60:.0f} min); params {n_params:,}",
+                print(f"  time/epoch ~{sec:.0f}s (<= {stop_at} epochs ~{sec * stop_at / 60:.0f} min); params {n_params:,}",
                       flush=True)
     model.load_state_dict(torch.load(run_dir / "best.pt", map_location=device, weights_only=True))
     info = {"best_epoch": state["best_epoch"], "best_val": state["best"], "select_metric": sel_key,
-            "epochs_run": state["epoch"], "params": int(n_params), "hook_state": state.get("hook_state"),
+            "epochs_run": state["epoch"], "params": int(n_params), "fixed_epochs": fixed or None, "hook_state": state.get("hook_state"),
             "train_time_s": float(sum(h["sec"] for h in state["history"]))}
     with open(done, "w") as f:
         json.dump(info, f, indent=1)

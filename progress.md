@@ -1,7 +1,7 @@
 # FYP Progress
 
 **Zain Ul Arifeen Sukhera**
-**Last updated: 2026-11-19 (all 9 agents done: Farag 2023 reproduced to within 0.6 acc via `p1_faithful.yaml`; KAN-Former, LSTM, zero-shot, ESP32 export and LightGBM results added. See "Multi-agent run — results")**
+**Last updated: 2026-11-25 (papers 5–11 all-DS1 3-class DEFAULT wave done on GPU box: DS2 N,S,V F1 61–73, best paper7 LSTM 73.0; S still unsolved (Se_S 14–35 %). See "Papers 5–11: all-DS1 DEFAULT wave")**
 
 ---
 
@@ -81,10 +81,90 @@ Specificity and ROC-AUC look inflated because of the many N beats; report them b
 - **Not ranked:**
   - C4 per-record RR: ens F1 92.30, PPV_S 84.4. Non-causal, reference only.
   - LightGBM: 5-class task; DS2 macro F1 0.423.
+  - Papers 5–11 (RNN/BiRNN/LSTM/GRU/Transformer/KAN/seq2seq): all-DS1 3-class wave (2026-11-24): best DS2 N,S,V macro F1 73.0 (paper7, 5-seed mean; ens. 74.6), Se_S ≤ 35 %. Far below paper3. See the next sections.
 - **Pending:**
   - The all-DS1 KAN-Former (kanformer2).
   - The combined 1D-CNN `p1_best` (cnn-improve-2, external data + 2-lead + W128 combos K_*).
   - MCC and PR-AUC for all of them.
+
+### Papers 5–11 sequence-model family: DEFAULT wave (2026-11-23, GPU box)
+
+**Run.**
+- Ran with `HasanML/gpu_p5_11.sh`: tests → prepare → quick → DEFAULT, 5 seeds, all 7 papers in parallel on the RTX 4000.
+- Started 17:14, all finished by 18:40, all with exit 0. Total about 1 h 26 min.
+- Every test suite passes. ONNX/TorchScript exports match PyTorch to ≤4e-6.
+- Result summaries are synced to `HasanML/paper{5..11}/results/results_summary.md` and logs to `HasanML/gpu_logs/`. Models stay on the box.
+- **Protocol.** 5-class AAMI, trained on DS1-train (records < 200), selected on DS1-val (records ≥ 200), tested on DS2.
+
+| Paper | Model | Params | DS1-val sel F1 (mean / ens) | DS2 acc | DS2 N,S,V F1 (mean / ens) | Se_S | PPV_S | Se_V | PPV_V |
+|---|---|---|---|---|---|---|---|---|---|
+| 5 | Multilevel tanh RNN | 153k | **51.07** / **52.16** | 82.53 | 54.54 / 57.92 | 11.5 | 9.3 | 89.2 | 50.4 |
+| 6 | BiLSTM tagger | 729k | 46.92 / 46.78 | **91.51** | 64.27 / 64.87 | 12.0 | 10.9 | 85.5 | **86.0** |
+| 7 | Essa LSTM | 353k | 41.60 / 42.94 | 87.23 | 59.78 / 62.09 | 11.1 | 6.8 | 89.7 | 69.5 |
+| 8 | DenseNet + GRU (Guo) | 745k | 46.52 / 46.82 | 81.76 | 58.80 / 61.74 | 14.5 | 5.0 | 81.4 | 78.2 |
+| 9 | CNN + Transformer (Xia) | 253k | 45.92 / 47.94 | 82.58 | 59.01 / **66.00** | 19.6 | 11.1 | 82.0 | 65.1 |
+| 10 | Simple KAN (RR + morph. features) | 17.5k | 44.18 / 43.75 | 87.00 | 64.29 / **66.03** | **40.7** | **26.6** | 85.2 | 56.5 |
+| 11 | Seq2seq (Mousavi), free-running | 1.68M | 50.58 / 49.41 | 88.70 | 62.14 / 62.97 | 14.5 | 9.8 | 83.5 | 78.5 |
+| — | *paper3 1D-CNN p1_best (ref.)* | *1.3k* | — | *97.63* | *90.27* | *81.2* | *75.0* | *94.9* | — |
+
+- DS2 columns are 5-seed means unless marked "ens".
+- "sel F1" is the macro F1 over N, S, V, F.
+- **all-N baseline on DS2 = 89.03 %.** Only paper6 beats it on plain accuracy.
+
+**Verdict: none of papers 5–11 is usable yet, and the split, not the architectures, is the main cause.**
+- **S-starved training split.** DS1-train has N 23,932 / S **149** / V 1,234 / F **13**; DS1-val has 795 S and 402 F.
+  - Every model fits DS1-train in 2–5 epochs (train loss ≈ 0.004) while val loss climbs from epoch 1, so early stopping keeps epochs 1–3.
+  - Paper3 (official P1 → faithful) and the KAN-Former had the same failure before training on all of DS1.
+- **The selection metric includes F**, but there are only 13 F beats to learn from. This caps sel F1 at about 50 and adds noise to model selection.
+- **Hand-crafted RR features carry S across patients; raw-waveform sequence models don't.**
+  - paper10 (17.5k-param KAN on RR + morphology features) has 3× the Se_S of every waveform model.
+  - This matches the paper3 and KAN-Former findings.
+- **paper11 exposure bias.**
+  - Teacher-forced DS1-val F1 is 10 points above free-running (60.5 vs 50.6).
+  - Accuracy after a wrong previous beat drops to 45 % (93 % after a correct one).
+- **Readout ablations (decided on DS1-val, as agreed).** Both keep the "centre" readout:
+  - paper5: DEFAULT 51.07 vs R8_last 49.53. R8_last looks better on DS2 (N,S,V 58.0 vs 54.5), but DS2 is not used to choose.
+  - paper7: DEFAULT 41.60 vs R_last 40.95.
+- **Teacher ranking (DS1-val ens.):** paper5 52.2 > paper11 49.4 > paper9 47.9 > paper8 46.8 ≈ paper6 46.8 > paper10 43.8 > paper7 42.9.
+  - None comes close to the paper3 1D-CNN, which stays the distillation teacher.
+- **Size and speed.**
+  - paper10 int8 LUT agrees with the float model on 99.2 % of DS2 beats (121 KB).
+  - paper10 can prune 70 % of its KAN edges within 1 point of DS1-val F1.
+  - CPU latency for all models is 0.1–3.5 ms/beat.
+- **Housekeeping.**
+  - A second `smoke` was started on top of the DEFAULT wave at 17:20. Its paper9/paper10 quick runs hit CUDA OOM. This is harmless: quick runs write to `results/quick/`, and every DEFAULT run completed.
+  - paper11's summary still says "paper6–10: no results in this repository" (stale reference row).
+
+### Papers 5–11: all-DS1 DEFAULT wave (2026-11-24, GPU box)
+
+**Run.**
+- `gpu_p5_11.sh`: tests → prepare → quick (paper5/6/7 quick exit 1 on the first try, passed on the retry) → DEFAULT, 5 seeds, all 7 papers in parallel.
+- Started 20:44, finished 23:57 (paper10 first at 21:35, paper11 last). All exit 0.
+- **Protocol:** `all_ds1`, 3-class N,S,V. Grouped 5-fold CV over DS1 → E\* = median fold best epoch; every seed refitted on all DS1 for E\* epochs; DS1 OOF predictions replace DS1-val.
+- Results synced 2026-11-25 to `HasanML/paper{5..11}/results_ds1all/` (without cache, checkpoints and quick; those stay on the box). Logs in `HasanML/gpu_logs/`.
+
+| Paper | Model | Params | E\* | Fold best epochs | DS1 OOF F1 | DS2 acc | DS2 N,S,V F1 (mean / ens) | Se_S | PPV_S | Se_V | PPV_V | Binary F1 arr |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 5 | Multilevel tanh RNN | 153k | 9 | 2, 41, 14, 3, 9 | 71.65 | 88.07 | 61.31 / 64.49 | 24.1 | 25.6 | 94.6 | 52.8 | 78.6 |
+| 6 | BiLSTM tagger | 729k | 15 | 5, 42, 15, 31, 10 | 66.79 | 92.65 | 67.74 / 69.13 | 20.8 | 23.6 | 85.2 | 88.6 | 71.3 |
+| 7 | Essa LSTM | 353k | 11 | 4, 9, 11, 59, 15 | 58.97 | 94.06 | **73.01** / **74.61** | **35.3** | 34.8 | 93.6 | 83.0 | 77.6 |
+| 8 | DenseNet + GRU | 744k | 23 | 24, 33, 11, 17, 23 | 70.65 | 93.05 | 66.51 / 70.29 | 14.0 | 24.4 | 95.9 | 80.4 | 77.6 |
+| 9 | CNN + Transformer | 253k | 18 | 18, 8, 8, 20, 50 | **83.53** | 91.38 | 63.86 / 64.04 | 22.6 | 18.1 | 95.1 | 62.5 | **79.6** |
+| 10 | Simple KAN | 17k | 108 | 129, 101, 118, 101, 108 | 63.09 | 93.01 | 67.90 / 71.67 | 27.7 | 33.5 | 92.4 | 67.3 | 73.5 |
+| 11 | Seq2seq, free-running | 1.68M | 22 | 2, 21, 22, 23, 34 | 70.63 | **94.86** | 70.28 / 70.02 | 18.0 | 32.2 | 90.9 | **91.0** | 76.0 |
+| — | *paper3 1D-CNN p1_best (ref.)* | *1.3k* | — | — | — | *97.63* | *90.27* | *81.2* | *75.0* | *94.9* | — | — |
+
+- DS2 columns are 5-seed means; binary = ensemble with threshold fitted on DS1 OOF. all-N baseline = 89.74 %.
+
+**Findings.**
+- **All-DS1 helped but did not fix S.** DS2 N,S,V F1 went from 54–64 (farag split, 5-class) to 61–73. Se_S is still 14–35 % (paper3: 81 %). V is fine (85–96 %).
+- **paper7 (Essa LSTM) is the best of the family**: 73.0 / ens. 74.6, still ~16 points below paper3.
+- **E\* is noisy.** Fold best epochs spread widely (paper5 2–41, paper7 4–59) and fold F1 std is ±12–17 between patient groups.
+- **DS1 OOF does not rank DS2.** paper9 has the best OOF F1 (83.5, OOF Se_S 59 %) but one of the worst DS2 F1 (63.9); paper7 has the worst OOF (59.0) and the best DS2. OOF-based selection / teacher choice is unreliable here.
+- **Temperature scaling sometimes hurt ECE:** paper7 0.016→0.044, paper9 0.020→0.061 (T=0.32), paper10 0.031→0.041.
+- **RR features still carry S.** paper10's LightGBM comparator on the same features gets DS2 macro F1 77.6, Se_S 41.6, above every neural model here.
+- **paper11 exposure bias persists:** accuracy after a wrong previous beat 29 % (OOF) / 52 % (DS2) vs 97 % after a correct one.
+- **Bug (to fix):** paper10's LightGBM DS1-val (100.00) and K6 pruning check (99.91→99.29) are scored in-sample under all_ds1, so those numbers are invalid. The int8 LUT DS2 agreement (99.11 %) is unaffected.
 
 ### Current status (2026-11-20)
 
@@ -125,6 +205,24 @@ Specificity and ROC-AUC look inflated because of the many N beats; report them b
 4. Correct the old targets in the weekly summary and notes.txt.
 5. Commit the synced work.
 6. Later: knowledge distillation and the hardware/system items.
+
+**Next for papers 5–11 (added 2026-11-24).**
+1. ✅ **All-DS1 protocol implemented (2026-11-24)** in the shared core (paper5–10) and in paper11. It is on by default: `protocol: {mode: all_ds1, cv_folds: 5, cv_seed: 0, min_epochs: 3}`.
+   - **(a) CV.** Patient-grouped 5-fold CV over all 22 DS1 records, using `grouped_folds` so every fold has S and V beats. It runs with seed 0 and early stopping on the held-out fold, and `split_hook` is fitted per fold.
+   - **(b) Epoch count.** E\* = the median of the per-fold best epoch counts.
+   - **(c) Refit.** Each of the 5 seeds is retrained on all of DS1 for exactly E\* epochs, using `training.fixed_epochs` and keeping the last weights.
+     - The cosine learning-rate schedule (and paper11's teacher-forcing schedule) still runs over `max_epochs`. The refit therefore follows the same path as the CV folds.
+   - **Out-of-fold (OOF) predictions replace DS1-val.** The CV's held-out DS1 predictions take over DS1-val's role in the summary: temperature, binary threshold and the teacher card.
+   - Custom pipelines (cascade, smote, essa) keep the farag split.
+   - Results go to `results_ds1all/`. The old 5-class farag results stay in `results/`.
+   - Paper9's pretraining no longer counts DS1 twice when train = val.
+   - New tests: 3 shared tests (paper5–10) and 2 for paper11, plus the full suites. All pass locally.
+2. ✅ **3-class N,S,V** is now the default task in every paper5–11 config, as in paper3 (F/Q are masked). Run names stay `DEFAULT`, and a task suffix is added only when the command line changes the task.
+3. Stronger regularisation is deliberately NOT changed in this wave, so the effect of the protocol change can be measured on its own. The CV-chosen epoch count already handles the overfitting.
+4. ✅ DEFAULT wave under all_ds1 done 2026-11-24 (see "Papers 5–11: all-DS1 DEFAULT wave"). Ablation waves and teacher re-pick still to do; decide first whether to tackle S (RR input features, regularisation).
+7. TODO: paper10 extras (LightGBM comparator DS1-val, K6 pruning check) are scored in-sample under all_ds1; route them to the OOF predictions.
+5. Still open: missed size targets (paper5, 8, 10), the paper10/paper7 assumptions, and the missing PDFs (Ahmadabadi & Sadr, Xia et al.).
+6. Fixed: paper11's summary reference row that said "no results" for papers 5–10.
 
 ---
 

@@ -172,16 +172,25 @@ def class_alpha(y: np.ndarray, K: int, mode: str = "sqrt", sampled: Optional[np.
     else:
         yy = y[y >= 0]
         freq = np.bincount(yy, minlength=K).astype(float) / max(len(yy), 1)
-    freq = np.maximum(freq, 1e-12)
-    if mode == "majority_ratio":
-        w = freq.max() / freq
+    # Classes absent from training (e.g. no F/Q in the 2 --quick records) never enter the
+    # loss.  A 1e-12 floor gave them ~1e6 weight and the mean normalisation then pushed the
+    # present classes to ~0 (the model stopped learning).  Weights are computed and
+    # normalised over the PRESENT classes; absent ones get 1.  Unchanged when all present.
+    present = freq > 0
+    w = np.ones(K)
+    if not present.any():
         return w
-    w = 1.0 / (K * freq)
+    f = freq[present]
+    if mode == "majority_ratio":
+        w[present] = f.max() / f
+        return w
+    v = 1.0 / (K * f)
     if mode == "sqrt":
-        w = np.sqrt(w)
+        v = np.sqrt(v)
     elif mode != "inv":
         raise ValueError(mode)
-    return w / w.mean()
+    w[present] = v / v.mean()
+    return w
 
 
 # %%

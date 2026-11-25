@@ -1,0 +1,16 @@
+# Versions of the GPU-box venv (HasanML/.venv-p12, Python 3.12) that produced the results.
+# GPU: pip install "tensorflow[and-cuda]==2.19.1"  (Linux; pulls the CUDA 12 / cuDNN wheels)
+tensorflow==2.19.1
+tf_keras==2.19.0                       # tfmot (QAT) needs legacy tf.keras
+tensorflow-model-optimization==0.8.0
+tf2onnx==1.16.1
+onnx==1.17.0
+onnxruntime==1.20.1
+numpy==1.26.4
+scipy==1.17.1
+wfdb==5.3.0
+scikit-learn==1.9.1
+pandas==3.0.6
+matplotlib==3.11.2
+pyyaml==6.0.4
+pytest==9.2.0

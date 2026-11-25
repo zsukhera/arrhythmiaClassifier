@@ -1,0 +1,123 @@
+2026-11-23 16:52:44 === tests start: paper5 paper6 paper7 paper8 paper9 paper10 paper11
+2026-11-23 16:52:50 paper9 tests exit=0
+2026-11-23 16:52:50 paper10 tests exit=0
+2026-11-23 16:52:51 paper11 tests exit=0
+2026-11-23 16:52:52 paper5 tests exit=0
+2026-11-23 16:52:52 paper6 tests exit=0
+2026-11-23 16:52:55 paper7 tests exit=0
+2026-11-23 16:52:57 paper8 tests exit=0
+2026-11-23 16:52:57 === tests done
+2026-11-23 16:52:57 === prepare start (serial)
+2026-11-23 16:53:03 paper5 prepare exit=0
+2026-11-23 16:53:51 paper6 prepare exit=0
+2026-11-23 16:53:57 paper7 prepare exit=0
+2026-11-23 16:54:03 paper8 prepare exit=0
+2026-11-23 16:54:09 paper9 prepare exit=0
+2026-11-23 16:54:15 paper10 prepare exit=0
+2026-11-23 16:55:12 paper11 prepare exit=0
+2026-11-23 16:55:12 === prepare done
+2026-11-23 16:55:12 === quick start
+2026-11-23 16:55:32 paper5 quick exit=0
+2026-11-23 17:09:02 === tests start: paper5 paper6 paper7 paper8 paper9 paper10 paper11
+2026-11-23 17:09:08 paper9 tests exit=0
+2026-11-23 17:09:16 paper10 tests exit=0
+2026-11-23 17:09:20 paper5 tests exit=0
+2026-11-23 17:09:21 paper6 tests exit=0
+2026-11-23 17:09:21 paper11 tests exit=0
+2026-11-23 17:09:24 paper8 tests exit=0
+2026-11-23 17:09:24 paper7 tests exit=0
+2026-11-23 17:09:24 === tests done
+2026-11-23 17:09:24 === prepare start (serial)
+2026-11-23 17:09:30 paper5 prepare exit=0
+2026-11-23 17:09:35 paper6 prepare exit=0
+2026-11-23 17:09:41 paper7 prepare exit=0
+2026-11-23 17:09:47 paper8 prepare exit=0
+2026-11-23 17:09:53 paper9 prepare exit=0
+2026-11-23 17:09:59 paper10 prepare exit=0
+2026-11-23 17:10:01 paper11 prepare exit=0
+2026-11-23 17:10:01 === prepare done
+2026-11-23 17:10:01 === quick start
+2026-11-23 17:10:21 paper5 quick exit=0
+2026-11-23 17:11:00 paper7 quick exit=0
+2026-11-23 17:11:07 paper6 quick exit=0
+2026-11-23 17:11:42 paper9 quick exit=0
+2026-11-23 17:11:45 paper10 quick exit=1
+2026-11-23 17:11:59 paper8 quick exit=0
+2026-11-23 17:12:32 paper11 quick exit=0
+2026-11-23 17:12:32 === quick done
+2026-11-23 17:13:54 === tests start: paper10
+2026-11-23 17:13:57 paper10 tests exit=0
+2026-11-23 17:13:57 === tests done
+2026-11-23 17:13:57 === quick start
+2026-11-23 17:14:09 paper10 quick exit=0
+2026-11-23 17:14:17 === quick done
+2026-11-23 17:14:17 === default start: paper5 paper6 paper7 paper8 paper9 paper10 paper11 seeds 0 1 2 3 4
+2026-11-23 17:19:49 === tests start: paper5 paper6 paper7 paper8 paper9 paper10 paper11
+2026-11-23 17:19:55 paper10 tests exit=0
+2026-11-23 17:19:56 paper9 tests exit=0
+2026-11-23 17:19:58 paper11 tests exit=0
+2026-11-23 17:19:59 paper5 tests exit=0
+2026-11-23 17:20:01 paper6 tests exit=0
+2026-11-23 17:20:06 paper7 tests exit=0
+2026-11-23 17:20:10 paper8 tests exit=0
+2026-11-23 17:20:10 === tests done
+2026-11-23 17:20:10 === quick start
+2026-11-23 17:21:10 paper5 quick exit=0
+2026-11-23 17:21:55 paper10 quick exit=1
+2026-11-23 17:21:58 paper9 quick exit=1
+2026-11-23 17:22:01 paper7 quick exit=0
+2026-11-23 17:23:44 paper6 quick exit=0
+2026-11-23 17:24:18 paper11 quick exit=0
+2026-11-23 17:24:21 paper8 quick exit=0
+2026-11-23 17:24:21 === quick done
+2026-11-23 17:37:06 paper10 default exit=0
+2026-11-23 18:01:36 paper5 default exit=0
+2026-11-23 18:07:29 paper9 default exit=0
+2026-11-23 18:11:03 paper6 default exit=0
+2026-11-23 18:14:21 paper7 default exit=0
+2026-11-23 18:35:06 paper11 default exit=0
+2026-11-23 18:40:31 paper8 default exit=0
+2026-11-23 18:40:31 === default done
+2026-11-24 20:34:53 ##### 2026-11-24 all_ds1 3-class smoke
+2026-11-24 20:34:53 === tests start: paper5 paper6 paper7 paper8 paper9 paper10 paper11
+2026-11-24 20:34:59 paper10 tests exit=0
+2026-11-24 20:35:02 paper9 tests exit=0
+2026-11-24 20:35:08 paper11 tests exit=0
+2026-11-24 20:35:09 paper5 tests exit=0
+2026-11-24 20:35:16 paper7 tests exit=0
+2026-11-24 20:35:19 paper6 tests exit=0
+2026-11-24 20:35:36 paper8 tests exit=0
+2026-11-24 20:35:36 === tests done
+2026-11-24 20:35:36 === prepare start (serial)
+2026-11-24 20:35:41 paper5 prepare exit=0
+2026-11-24 20:36:29 paper6 prepare exit=0
+2026-11-24 20:36:34 paper7 prepare exit=0
+2026-11-24 20:36:40 paper8 prepare exit=0
+2026-11-24 20:36:45 paper9 prepare exit=0
+2026-11-24 20:36:50 paper10 prepare exit=0
+2026-11-24 20:37:46 paper11 prepare exit=0
+2026-11-24 20:37:46 === prepare done
+2026-11-24 20:37:46 === quick start
+2026-11-24 20:37:54 paper5 quick exit=1
+2026-11-24 20:38:14 paper6 quick exit=1
+2026-11-24 20:38:31 paper7 quick exit=1
+2026-11-24 20:39:54 paper9 quick exit=0
+2026-11-24 20:39:59 paper10 quick exit=0
+2026-11-24 20:41:27 paper8 quick exit=0
+2026-11-24 20:41:30 paper11 quick exit=0
+2026-11-24 20:41:30 === quick done
+2026-11-24 20:41:50 === quick start
+2026-11-24 20:42:38 paper5 quick exit=0
+2026-11-24 20:43:11 paper7 quick exit=0
+2026-11-24 20:43:53 paper6 quick exit=0
+2026-11-24 20:43:53 === quick done
+2026-11-24 20:44:05 ##### 2026-11-24 all_ds1 3-class DEFAULT wave
+2026-11-24 20:44:05 === default start: paper5 paper6 paper7 paper8 paper9 paper10 paper11 seeds 0 1 2 3 4
+2026-11-24 21:35:40 paper10 default exit=0
+2026-11-24 21:37:47 paper7 default exit=0
+2026-11-24 21:44:13 paper5 default exit=0
+2026-11-24 21:54:33 paper9 default exit=0
+2026-11-24 22:29:10 paper6 default exit=0
+2026-11-24 23:21:56 paper8 default exit=0
+2026-11-24 23:57:27 paper11 default exit=0
+2026-11-24 23:57:27 === default done

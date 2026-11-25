@@ -31,7 +31,8 @@ from src.preprocess import beat_windows
 from src.rr import CAUSAL_KEEP, rr_features
 from src.run_experiment import load_config
 from src.sequences import (SplitTensors, assert_disjoint, assign_beats, beat_logits_from_windows,
-                           build_split, class_weights, make_windows, window_weights, batch_fractions)
+                           build_split, class_weights, make_windows, window_weights, batch_fractions,
+                           sampled_beat_fractions)
 from src.train import infer, train_one
 
 CFG = load_config(ROOT / "configs" / "default.yaml")
@@ -169,6 +170,31 @@ def test_window_sampler_caps(splits):
     # infeasible case (no pure-N window): finite weights, no NaN
     w2 = window_weights(*make_windows(splits[0], 16, "train")[:1], splits[0].y, cw, caps)
     assert np.isfinite(w2).all() and np.isclose(w2.sum(), 1.0)
+
+
+def test_alpha_from_sampled_not_double_corrected():
+    """alpha_from: sampled -> alpha comes from the beat mix AFTER the window sampler
+    (paper4 double-correction bugfix); uniform window weights reproduce raw counts."""
+    rng = np.random.default_rng(4)
+    per = {}
+    for i, r in enumerate(["101", "106", "108"]):
+        d = synth_record(1500, 20 + i)
+        d["y"] = rng.choice(5, size=1500, p=[0.94, 0.006, 0.05, 0.003, 0.001])
+        per[r] = d
+    tr = build_split("t", list(per), per)
+    idx, _ = make_windows(tr, 16, "train")
+    uni = np.full(len(idx), 1.0 / len(idx))
+    f_uni = sampled_beat_fractions(idx, tr.y, uni, 5)
+    assert np.isclose(f_uni.sum(), 1.0)
+    assert np.allclose(class_weights(tr.y, 5, "sqrt", sampled=f_uni), class_weights(tr.y, 5, "sqrt"), rtol=0.05)
+    w = window_weights(idx, tr.y, class_weights(tr.y, 5, "inv"), {1: 0.4, 2: 0.4, 3: 0.05, 4: 0.02})
+    f = sampled_beat_fractions(idx, tr.y, w, 5)
+    assert f[1] > f_uni[1] and f[0] < f_uni[0]                       # sampler raises the S share
+    a_raw, a_s = class_weights(tr.y, 5, "sqrt"), class_weights(tr.y, 5, "sqrt", sampled=f)
+    assert a_s[1] / a_s[0] < a_raw[1] / a_raw[0]                      # less extra S weight
+    src = inspect.getsource(train_one)
+    assert "sampled=seen" in src and 'alpha_from", "sampled"' in src
+    assert CFG["training"]["alpha_from"] == "sampled"
 
 
 # %% ---------------- masking / scoring ----------------
@@ -434,3 +460,62 @@ def test_temperature_recovers_scale():
     z = rng.standard_normal((4000, 5)) * 2
     y = np.array([rng.choice(5, p=p) for p in softmax_np(z)])
     assert fit_temperature(3.0 * z, y) == pytest.approx(3.0, rel=0.1)
+
+
+def test_class_alpha_absent_classes():
+    """A class absent from training must not crush the weights of the present ones."""
+    y = np.array([0] * 900 + [1] * 20 + [2] * 80)
+    for mode in ("sqrt", "inv"):
+        a = class_weights(y, 5, mode)
+        f3 = np.bincount(y) / len(y)
+        r3 = 1.0 / (5 * f3)
+        r3 = np.sqrt(r3) if mode == "sqrt" else r3
+        assert np.allclose(a[:3], r3 / r3.mean()) and np.allclose(a[3:], 1.0)   # was ~0 before the fix
+        y5 = np.concatenate([y, [3, 4]])                       # all present: plain formula
+        f = np.bincount(y5, minlength=5) / len(y5)
+        ref = 1.0 / (5 * f)
+        ref = np.sqrt(ref) if mode == "sqrt" else ref
+        assert np.allclose(class_weights(y5, 5, mode), ref / ref.mean())
+
+
+# ---- all_ds1 protocol (2026-11-24) ----
+def test_fixed_epochs_runs_exactly_E_without_val(splits, tmp_path):
+    """fixed_epochs: exactly E epochs, no validation split, same lr / TF schedule as the CV run."""
+    import pandas as pd
+    tr, va, _ = splits
+    c = cfg_small(**{"training.max_epochs": 4, "training.patience": 100})
+    train_one(c, tr, va, 0, tmp_path / "es", torch.device("cpu"), D.AAMI_CLASSES, verbose=False)
+    c["training"]["fixed_epochs"] = 2
+    res = train_one(c, tr, None, 0, tmp_path / "fx", torch.device("cpu"), D.AAMI_CLASSES, verbose=False)
+    a, b = pd.read_csv(tmp_path / "es" / "log.csv"), pd.read_csv(tmp_path / "fx" / "log.csv")
+    assert len(b) == 2 and res["epochs_run"] == 2 and res["best_epoch"] == 1 and res["fixed_epochs"] == 2
+    assert np.allclose(a.lr.iloc[:2].values, b.lr.values) and np.allclose(a.p_tf.iloc[:2].values, b.p_tf.values)
+
+
+def test_all_ds1_cv_oof_covers_ds1_only(tmp_path):
+    """CV folds partition DS1 records; OOF outputs cover every DS1 beat with DS1 indices; cached rerun."""
+    from src import run_experiment as RX
+    ds1 = ["101", "106", "108", "109", "112", "114"]
+    te_r = ["100", "103"]
+    per = {r: synth_record(60 + 7 * i, 80 + i) for i, r in enumerate(ds1 + te_r)}
+    for r in ds1:
+        per[r]["y"][:3] = [1, 2, 1]
+        per[r]["y_aami"][:3] = [1, 2, 1]
+    c = cfg_small(**{"training.max_epochs": 2, "training.patience": 100})
+    c["task"]["classes"] = 5
+    c["protocol"] = {"mode": "all_ds1", "cv_folds": 2, "cv_seed": 0, "min_epochs": 3}
+    S = (build_split("ds1_all_train", ds1, per), build_split("ds1_all", ds1, per), build_split("ds2", te_r, per))
+    S[0].raw_per = {r: per[r] for r in ds1}
+    info, oof = RX.cv_epochs("T", c, S, torch.device("cpu"), tmp_path, quick=True)
+    folds = [f["records"] for f in info["folds"]]
+    assert sorted(sum(folds, []), key=int) == ds1
+    n = len(S[1].y)
+    fr = oof["fr"]
+    assert fr["beat_logits"].shape == (n, 5) and np.isfinite(fr["beat_logits"]).all() and (fr["beat_pred"] >= 0).all()
+    assert fr["idx"].max() < n and fr["win_pred"].shape == fr["idx"].shape
+    for w in fr["idx"]:                                   # a window never mixes records after remapping
+        v = w[w >= 0]
+        assert len(set(S[1].rec_id[v])) == 1
+    assert info["E_star"] == 2
+    info2, oof2 = RX.cv_epochs("T", c, S, torch.device("cpu"), tmp_path, quick=True)
+    assert info2["E_star"] == 2 and np.array_equal(oof2["fr"]["beat_logits"], fr["beat_logits"])

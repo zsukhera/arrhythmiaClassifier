@@ -1,0 +1,27 @@
+2026-11-24 20:34:53 === tests start: paper5 paper6 paper7 paper8 paper9 paper10 paper11
+2026-11-24 20:34:59 paper10 tests exit=0
+2026-11-24 20:35:02 paper9 tests exit=0
+2026-11-24 20:35:08 paper11 tests exit=0
+2026-11-24 20:35:09 paper5 tests exit=0
+2026-11-24 20:35:16 paper7 tests exit=0
+2026-11-24 20:35:19 paper6 tests exit=0
+2026-11-24 20:35:36 paper8 tests exit=0
+2026-11-24 20:35:36 === tests done
+2026-11-24 20:35:36 === prepare start (serial)
+2026-11-24 20:35:41 paper5 prepare exit=0
+2026-11-24 20:36:29 paper6 prepare exit=0
+2026-11-24 20:36:34 paper7 prepare exit=0
+2026-11-24 20:36:40 paper8 prepare exit=0
+2026-11-24 20:36:45 paper9 prepare exit=0
+2026-11-24 20:36:50 paper10 prepare exit=0
+2026-11-24 20:37:46 paper11 prepare exit=0
+2026-11-24 20:37:46 === prepare done
+2026-11-24 20:37:46 === quick start
+2026-11-24 20:37:54 paper5 quick exit=1
+2026-11-24 20:38:14 paper6 quick exit=1
+2026-11-24 20:38:31 paper7 quick exit=1
+2026-11-24 20:39:54 paper9 quick exit=0
+2026-11-24 20:39:59 paper10 quick exit=0
+2026-11-24 20:41:27 paper8 quick exit=0
+2026-11-24 20:41:30 paper11 quick exit=0
+2026-11-24 20:41:30 === quick done

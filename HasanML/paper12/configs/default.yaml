@@ -1,0 +1,146 @@
+# paper12: 1D ResNet teacher + knowledge distillation into the Farag (2023) tiny CNN.
+# DEFAULT values are the recommended configuration; every ABLATION is a switch below.
+#
+# PROTOCOL (decided 2026-11-25 with the user): "all_ds1".
+#   paper3's 90.3 baseline (configs/p1_best.yaml) trains on ALL 22 DS1 records for a fixed
+#   80 epochs, so DS1-val is part of its training set and cannot be used for selection.
+#   Every choice the spec makes "on DS1-val" (teacher gate, T_cal, KD grid, ensemble weight,
+#   logit offsets, binary threshold, teacher early stopping) is made here on patient-grouped
+#   K-fold cross-validation over DS1: out-of-fold (OOF) predictions = held-out patients.
+#   DS2 is used once, for the final test of frozen configurations.
+
+seed_list_final: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]   # S0 and the frozen KD student (spec: 10 seeds)
+seed_list_grid: [0, 1, 2]                        # KD grid (spec: seeds 0-2 to pick the cell)
+
+data:
+  # Looked up in this order; wfdb.dl_database only if none has the 48 records.
+  mirrors: [data/mitdb, ../paper3/data/mitdb, ../paper4/data/mitdb, ../../datasets/mitbih/mitdb]
+  download_dir: data/mitdb
+  lead: MLII
+  exclude_records: ['102', '104', '107', '217']   # paced (de Chazal 2004)
+
+protocol:
+  mode: all_ds1
+  cv_folds: 5            # 22 DS1 records -> 4-5 patients per fold; every fold gets S and V beats
+  # Soft labels used INSIDE the student CV (to score KD settings on held-out patients):
+  #   nested: for student fold k, a training beat in fold j gets its soft label from a teacher
+  #           trained without folds {k, j}: the held-out fold k never influences anything the
+  #           student is scored with (no leakage at all).  DEFAULT.
+  #   oof:    use the plain OOF labels (teacher for fold j saw fold k): cheaper, slightly leaky.
+  kd_cv_soft_labels: nested
+
+task:
+  name: multiclass       # multiclass | binary
+  classes: 3             # 3 = N,S,V (DEFAULT) | 4 = +F | 5 = +Q
+  binary_def: aami       # aami | raw
+
+# ---------------------------------------------------------------- student (paper3 p1_best)
+student:
+  paper3_config: ../paper3/configs/p1_best.yaml   # imported unchanged: input, RR, templates, arch
+  epochs: 80             # p1_best: fixed 80 epochs, constant LR, last weights (no restore)
+  batch_size: 512
+  lr: 1.0e-3
+  hard_class_weight: none   # none (DEFAULT, paper3's best) | balanced_sqrt (ABLATION, CE term only)
+  expected_params: 1267     # paper3 P1 / p1_best table3 architecture
+
+# ---------------------------------------------------------------- teacher (1D ResNet + RR)
+teacher:
+  input: default         # default | T-in1 | T-in2 | T-in3 | T-in4 | T-in5
+  size: medium           # small | medium | large
+  se: true               # Squeeze-Excitation in every ResBlock (ratio 8)
+  se_ratio: 8
+  dropout_block: 0.1
+  dropout_head: 0.3
+  loss: weighted_ce      # weighted_ce (DEFAULT) | focal (ABLATION, gamma 2) | ce (ABLATION, plain)
+  focal_gamma: 2.0
+  class_weight_power: 0.5          # w_c ~ (1/freq_c)^0.5, normalised to mean 1
+  # Frequencies used for the weights.  'sampled' = the class mix the balanced sampler actually
+  # produces (40/30/30 for N/S/V), so the loss weight does not correct a second time for an
+  # imbalance the sampler already removed (same decision as paper11, 2026-11-23).
+  # 'raw' = DS1-train counts as the spec literally says (strong double correction).
+  class_weight_from: sampled
+  sampler_cap: {S: 0.30, V: 0.30, F: 0.10, Q: 0.05}   # max share per batch; N takes the rest
+  label_smoothing: 0.0   # MUST stay 0: smoothing erases the dark knowledge KD transfers (Mueller 2019)
+  optimizer: adamw
+  lr: 1.0e-3
+  weight_decay: 1.0e-2
+  warmup_epochs: 3
+  max_epochs: 100
+  batch_size: 256
+  clipnorm: 1.0
+  mixed_precision: true  # GPU only
+  early_stop_patience: 15
+  min_epochs: 3
+  seeds: [0, 1, 2, 3, 4]           # 5-seed logit-averaged ensemble = DEFAULT teacher
+  seeds_ablation: [0, 1, 2]        # input / size ablations (cost)
+  gate_margin: 1.0                 # teacher must beat S0 OOF macro-F1 by >= 1 point
+  window_margin: 5                 # extra samples each side for the +-5 time-shift augmentation
+  bandpass: [0.5, 40.0, 4]         # Hz low, Hz high, Butterworth order (zero-phase)
+
+augment:
+  p: 0.5
+  amp_scale: [0.8, 1.2]
+  snr_db: [20, 35]
+  wander_hz: [0.1, 0.5]
+  wander_amp: 0.1        # x window std
+  shift: 5               # samples
+  rr_jitter: 0.03
+
+calibration:
+  t_grid: [0.5, 5.0]     # T_cal bounds; bounded scalar minimisation of NLL
+  ece_bins: 15
+
+ensemble:
+  paper7_dir: ../paper7/results_ds1all/teacher
+  weights: [0.5, 0.6, 0.7, 0.8, 1.0]
+  combine: arithmetic    # arithmetic (DEFAULT) | geometric (ABLATION)
+
+# ---------------------------------------------------------------- KD
+kd:
+  source: resnet_oof     # resnet_oof | resnet_insample | resnet_lstm | self
+  T: 4
+  alpha: 0.7
+  grid:
+    sources: [resnet_oof, resnet_insample, resnet_lstm, self]
+    T: [1, 2, 4, 8]
+    alpha: [0.3, 0.5, 0.7, 0.9]
+  freeze_from_grid: true   # final run uses the best grid cell (CV OOF macro-F1), not kd.source/T/alpha
+
+offsets:
+  range: [-3.0, 3.0]
+  step: 0.05
+  rounds: 3
+
+quantize:
+  representative_beats: 500     # stratified over N/S/V, from DS1 (training data, never DS2)
+  qat_epochs: 20
+  qat_lr: 1.0e-4
+  max_int8_drop: 0.5            # macro-F1 points
+  size_factor: 1.2              # .tflite <= 1.2 x S0 INT8 size
+  arena_limit_bytes: 32768
+  rr_clip: 2.0                  # QAT only: RR outliers (up to ~100) would wreck the fake-quant range
+  # Values of the deployed p1_best header (1DCNN/export_v2, 2026-11-25), for comparison only.
+  paper3_quant: {ecg_scale: 0.0335408598, ecg_zp: 22, rr_scale: 0.00671685766, rr_zp: -128}
+
+metrics:
+  bootstrap: 1000               # paired bootstrap over DS2 RECORDS
+  bootstrap_seed: 0
+
+binary:
+  threshold_grid: [0.01, 0.99, 0.01]
+
+quick:                          # --quick smoke test
+  ds1_records: ['209', '208', '101']   # S-rich, V-rich, plain: one record per fold
+  ds2_records: ['232', '100']
+  cv_folds: 3
+  epochs: 2
+  seeds: [0]
+
+compute:
+  device: auto                  # auto | cpu | cuda
+  gpu_workers: 3                # concurrent teacher processes on one GPU (20 GB)
+  cpu_workers: auto             # student processes (tiny model, CPU is faster than GPU launch overhead)
+  threads_per_worker: 2
+
+output:
+  results_dir: results

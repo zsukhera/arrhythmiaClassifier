@@ -28,6 +28,19 @@
 #   6. per configuration: seed mean/std, logit ensemble, temperature (DS1-val),
 #      optional logit offsets (DS1-val), collapsed binary (threshold on DS1-val)
 #   7. results_summary.md; teacher soft labels + ONNX + TorchScript
+#
+# protocol.mode = all_ds1 (added 2026-11-24; the recipe that fixed paper3): the
+# farag split leaves DS1-train with 149 S / 13 F beats, so every model overfits in
+# 1-3 epochs.  Instead, per configuration:
+#   a. patient-grouped K-fold CV over all DS1 records (seed cv_seed, early stopping
+#      on the held-out fold, split_hook fitted per fold) -> per-fold best epochs and
+#      out-of-fold (OOF) logits for every DS1 beat;
+#   b. E* = median of the per-fold best epoch counts;
+#   c. every seed is refitted on ALL DS1 records for exactly E* epochs on the same
+#      lr schedule (training.fixed_epochs; last weights kept), then DS2 once.
+#   The "DS1-val" role (temperature, binary threshold, offsets, teacher card) is
+#   taken by the OOF logits: held-out patients, never DS2.
+#   Custom pipelines (cascade, smote, essa) keep the farag split.
 
 # %%
 import copy
@@ -136,7 +149,20 @@ def prepare_records(cfg: dict, records: List[str], workers: int = 0) -> Dict[str
     return dict(map(_prep_one, jobs))
 
 
+def protocol_mode(cfg: dict) -> str:
+    """farag (train DS1<200, early-stop on DS1>=200) | all_ds1 (CV epochs, refit on all DS1)."""
+    if cfg.get("pipeline", "standard") != "standard":
+        return "farag"
+    return (cfg.get("protocol") or {}).get("mode", "farag")
+
+
 def make_splits(cfg: dict, quick: bool = False, workers: int = 0):
+    """
+    farag:   (DS1-train, DS1-val, DS2).
+    all_ds1: (DS1 [+ extra training records], DS1, DS2); the first split carries
+             .raw_per (per-record arrays BEFORE split_hook), .ds1_records and
+             .extra_records so the CV can rebuild and re-fit every fold.
+    """
     tr, va = ds1_split(cfg["data"].get("ds1_split", "farag"))
     te = list(DS2)
     if quick:
@@ -146,11 +172,24 @@ def make_splits(cfg: dict, quick: bool = False, workers: int = 0):
     tr, va, te = [[r for r in s if r not in excl] for s in (tr, va, te)]
     per = prepare_records(cfg, tr + va + te, workers)
     h = hooks_of(cfg)
+    extra = []
     if hasattr(h, "extra_train_records") and cfg.get("extra_train", {}).get("enabled", False):
-        extra = h.extra_train_records(cfg)
-        assert not set(extra) & set(per), "extra training records collide with mitdb record ids"
-        per.update(extra)
-        tr = tr + sorted(extra, key=int)
+        ex = h.extra_train_records(cfg)
+        assert not set(ex) & set(per), "extra training records collide with mitdb record ids"
+        per.update(ex)
+        extra = sorted(ex, key=int)
+    if protocol_mode(cfg) == "all_ds1":
+        ds1 = tr + va
+        S = (build_split("ds1_all_train", ds1 + extra, per), build_split("ds1_all", ds1, per),
+             build_split("ds2", te, per))
+        assert not set(ds1) & set(te), "DS2 record inside DS1"
+        assert not set(ds1) & set(DS2) or quick, "DS2 record inside DS1"
+        raw = {r: per[r] for r in ds1 + extra}
+        if hasattr(h, "split_hook"):
+            S = h.split_hook(cfg, S)                  # fitted on all DS1 (+ extra): the refit's training data
+        S[0].raw_per, S[0].ds1_records, S[0].extra_records = raw, list(ds1), list(extra)
+        return S
+    tr = tr + extra
     S = (build_split("ds1_train", tr, per), build_split("ds1_val", va, per), build_split("ds2", te, per))
     assert_disjoint(*S)
     assert not set(S[0].records + S[1].records) & set(DS2), "DS2 record inside a DS1 split"
@@ -160,13 +199,14 @@ def make_splits(cfg: dict, quick: bool = False, workers: int = 0):
     return S
 
 
-DATA_KEYS = ("data", "task", "preprocess", "rr", "features", "extra_train", "faithful", "hos")
+DATA_KEYS = ("data", "task", "preprocess", "rr", "features", "extra_train", "faithful", "hos", "protocol")
 
 
 def data_key(cfg: dict) -> str:
     """Everything that changes the arrays of a split (NOT the model or the window view)."""
     d = {k: cfg.get(k) for k in DATA_KEYS}
     d["causal"] = bool(cfg.get("model", {}).get("causal", False))       # causal beat window
+    d["protocol_mode"] = protocol_mode(cfg)                                # custom pipelines keep farag
     return json.dumps(d, sort_keys=True, default=str)
 
 
@@ -208,8 +248,11 @@ def seed_job(job: dict) -> dict:
         if hasattr(h, "before_train"):
             h.before_train(cfg, model, splits, seed, ck, device)
         eh = h.epoch_hook(cfg, model) if hasattr(h, "epoch_hook") else None
-        info = train_one(cfg, model, tr, va, ck, device, names, epoch_hook=eh, verbose=job.get("verbose", True))
-        res = {"info": info, "val_logits": infer(model, make_tensors(va, device, cfg), cfg),
+        oof = job.get("oof")
+        info = train_one(cfg, model, tr, None if oof is not None else va, ck, device, names, epoch_hook=eh,
+                         verbose=job.get("verbose", True))
+        res = {"info": info,
+               "val_logits": oof if oof is not None else infer(model, make_tensors(va, device, cfg), cfg),
                "ds2_logits": infer(model, make_tensors(te, device, cfg), cfg)}
         if hasattr(h, "after_seed"):
             extra = h.after_seed(cfg, model, splits, seed, rd, device, names) or {}
@@ -227,9 +270,17 @@ def seed_job(job: dict) -> dict:
 
 
 def run_config(name, cfg, train_name, splits, device, out: Path, seeds, quick, workers) -> dict:
+    t0 = time.time()
+    cv = None
+    if protocol_mode(cfg) == "all_ds1":
+        cv, oof = cv_epochs(train_name, cfg, splits, device, out, quick)
+        cfg = copy.deepcopy(cfg)
+        cfg["training"]["fixed_epochs"] = int(cv["E_star"])
     jobs = [{"cfg": cfg, "name": name, "train_name": train_name, "seed": s, "out": str(out),
              "device": str(device), "quick": quick} for s in seeds]
-    t0 = time.time()
+    if cv is not None:
+        for j in jobs:
+            j["oof"] = oof
     if device.type == "cpu" and len(jobs) > 1 and workers > 1:
         import multiprocessing as mp
         nw = min(workers, len(jobs))
@@ -242,9 +293,76 @@ def run_config(name, cfg, train_name, splits, device, out: Path, seeds, quick, w
             j["splits"] = splits
             seed_job(j)
     s = summarise_config(name, cfg, splits, out, seeds)
+    s["protocol"] = protocol_mode(cfg)
+    if cv is not None:
+        s["cv"] = cv
     s["wall_time_s"] = time.time() - t0
     dump_json(s, out / "runs" / name / "summary.json")
     return s
+
+
+def cv_epochs(train_name: str, cfg: dict, splits, device, out: Path, quick: bool = False):
+    """
+    all_ds1 step a/b: patient-grouped K-fold CV over DS1 -> (cv info with E_star, OOF logits
+    aligned with splits[1] = DS1).  Cached in out/cv/<train_name>/ and resumable per fold.
+    """
+    d = out / "cv" / train_name
+    if (d / "cv.json").exists() and (d / "oof.npz").exists():
+        return json.load(open(d / "cv.json")), np.load(d / "oof.npz")["oof"]
+    trall, ds1, _ = splits
+    per, extra = trall.raw_per, trall.extra_records
+    p = cfg.get("protocol") or {}
+    n_folds = 2 if quick else int(p.get("cv_folds", 5))
+    cv_seed = int(p.get("cv_seed", 0))
+    h = hooks_of(cfg)
+    names = class_names(cfg["task"]["name"], int(cfg["task"]["classes"]))
+    counts = {r: np.bincount(per[r]["y_aami"][per[r]["y_aami"] >= 0], minlength=5)[:5] for r in ds1.records}
+    folds = grouped_folds(counts, n_folds)
+    c = copy.deepcopy(cfg)
+    c["_seed"] = cv_seed
+    c["training"]["fixed_epochs"] = None
+    oof = np.full((len(ds1.y), len(names)), np.nan, dtype=np.float32)
+    best, fold_sel, fold_info = [], [], []
+    for k, fr in enumerate(folds):
+        s_tr = build_split("cv_train", [r for r in ds1.records if r not in fr] + extra, per)
+        s_va = build_split("cv_val", fr, per)
+        if hasattr(h, "split_hook"):                     # fitted on this fold's training records only
+            s_tr, s_va, _ = h.split_hook(c, (s_tr, s_va, build_split("cv_dummy", fr[:1], per)))
+        fix_seeds(cv_seed, c["compute"].get("deterministic", True))
+        model = h.build_model(c, len(names), s_tr)
+        ck = d / f"fold{k}"
+        if hasattr(h, "before_train"):
+            h.before_train(c, model, (s_tr, s_va, None), cv_seed, ck, device)
+        eh = h.epoch_hook(c, model) if hasattr(h, "epoch_hook") else None
+        info = train_one(c, model, s_tr, s_va, ck, device, names, epoch_hook=eh, verbose=True)
+        lg = infer(model, make_tensors(s_va, device, c), c)
+        for r in fr:
+            oof[ds1.rec_slices[r]] = lg[s_va.rec_slices[r]]
+        best.append(int(info["best_epoch"]) + 1)
+        sc = score(lg, s_va.y, names)
+        fold_sel.append(float(sc["macro_f1_sel"]))
+        fold_info.append({"records": fr, "best_epoch_count": best[-1], "epochs_run": info.get("epochs_run"),
+                          "sel": fold_sel[-1], "se_S": sc.get("se_S"), "ppv_S": sc.get("ppv_S"),
+                          "S": int(counts_sum(counts, fr, 1)), "V": int(counts_sum(counts, fr, 2))})
+        log.info("[cv %s] fold %d records %s: best epoch count %d, sel %.4f", train_name, k, fr, best[-1],
+                 fold_sel[-1])
+    assert not np.isnan(oof).any(), "OOF logits missing for some DS1 beats"
+    e_star = max(int(p.get("min_epochs", 1)), int(round(float(np.median(best)))))
+    if quick:
+        e_star = min(e_star, int(cfg["training"]["max_epochs"]))
+    oof_sc = score(oof, ds1.y, names)
+    info = {"folds": fold_info, "best_epoch_counts": best, "E_star": e_star, "rule": "median of fold best epochs",
+            "fold_sel_mean": float(np.mean(fold_sel)), "fold_sel_std": float(np.std(fold_sel)),
+            "oof_sel": float(oof_sc["macro_f1_sel"]), "cv_seed": cv_seed, "n_folds": n_folds}
+    d.mkdir(parents=True, exist_ok=True)
+    np.savez_compressed(d / "oof.npz", oof=oof)
+    dump_json(info, d / "cv.json")
+    log.info("[cv %s] E* = %d (fold best %s); OOF DS1 sel %.4f", train_name, e_star, best, info["oof_sel"])
+    return info, oof
+
+
+def counts_sum(counts: dict, recs, k: int) -> int:
+    return int(sum(counts[r][k] for r in recs))
 
 
 # %%
@@ -299,6 +417,23 @@ def _v(d: dict, k: str) -> str:
     return "n/a" if v is None or v != v else f"{100 * v:.2f}"
 
 
+def protocol_lines(rows) -> List[str]:
+    cv = [r for r in rows if r.get("cv")]
+    if not cv:
+        return []
+    L = ["**Protocol all_ds1.** E* = median best epoch count of a patient-grouped K-fold CV over all DS1 "
+         "records (seed 0, early stopping on the held-out fold); every seed is then refitted on ALL DS1 records "
+         "for exactly E* epochs (same lr schedule, last weights). The 'DS1-val' columns below are the CV's "
+         "out-of-fold DS1 predictions (held-out patients, identical for every seed, so their std is 0); "
+         "temperature, binary threshold and offsets are fitted on them. DS2 is evaluated once.", "",
+         "| config | E* | fold best epochs | fold sel F1 (mean ± std) | OOF DS1 sel F1 |", "|---|---|---|---|---|"]
+    for r in cv:
+        c = r["cv"]
+        L.append(f"| {r['name']} | {c['E_star']} | {c['best_epoch_counts']} | "
+                 f"{100 * c['fold_sel_mean']:.2f} ± {100 * c['fold_sel_std']:.2f} | {100 * c['oof_sel']:.2f} |")
+    return L + [""]
+
+
 def write_summary(out: Path, cfg: dict) -> Path:
     """results_summary.md from runs/*/summary.json; every number for our models is computed."""
     rows = [json.load(open(f)) for f in sorted((out / "runs").glob("*/summary.json"))]
@@ -309,6 +444,7 @@ def write_summary(out: Path, cfg: dict) -> Path:
          "(`sel`); DS2 is evaluated once per frozen configuration. `OvR acc` = mean one-vs-rest accuracy "
          "1 - 2e/K (paper-style 'accuracy', for comparison only); `micro-F1` = plain accuracy (asserted). "
          "`all-N` = accuracy of predicting N for every beat.", "",
+         ] + protocol_lines(rows) + [
          "## DS1-val (patient-wise validation), mean ± std over seeds", "",
          "| config | seeds | params | macro-F1 sel | Se S | PPV S | Se V | PPV V | ens. macro-F1 sel |",
          "|---|---|---|---|---|---|---|---|---|"]
@@ -365,7 +501,7 @@ def write_summary(out: Path, cfg: dict) -> Path:
 
 
 # %%
-def distill(cfg: dict, name: str, splits, device: torch.device, out: Path, seeds: List[int]) -> dict:
+def distill(cfg: dict, name: str, splits, device: torch.device, out: Path, seeds: List[int], oof=None) -> dict:
     """Teacher outputs of a frozen standard configuration."""
     try:
         from .distill_export import (benchmark, check_export, example_inputs, export_onnx, export_torchscript,
@@ -384,21 +520,30 @@ def distill(cfg: dict, name: str, splits, device: torch.device, out: Path, seeds
         fix_seeds(s)
         m = h.build_model(c, len(names), tr)
         eh = h.epoch_hook(c, m) if hasattr(h, "epoch_hook") else None
-        train_one(c, m, tr, va, out / "checkpoints" / name / f"seed{s}", device, names, epoch_hook=eh, verbose=False)
+        train_one(c, m, tr, None if oof is not None else va, out / "checkpoints" / name / f"seed{s}", device, names,
+                  epoch_hook=eh, verbose=False)
         models.append(m)
         for k, sp in (("tr", tr), ("va", va), ("te", te)):
             lg[k].append(infer(m, make_tensors(sp, device, c), c))
     avg = {k: np.mean(v, 0) for k, v in lg.items()}
     vm = va.y >= 0
-    T = fit_temperature(avg["va"][vm], va.y[vm], float(cfg["posthoc"].get("T_init", 1.5)))
     temps = list(cfg["distillation"]["temperatures"])
-    per = split_to_records(tr, va)
-    ds1 = build_split("ds1", tr.records + va.records, per)
-    where = {r: ("ds1_train", tr.rec_slices[r], "tr") for r in tr.records}
-    where.update({r: ("ds1_val", va.rec_slices[r], "va") for r in va.records})
-    z = np.concatenate([avg[where[r][2]][where[r][1]] for r in ds1.records])
-    part = np.concatenate([[where[r][0]] * (where[r][1].stop - where[r][1].start) for r in ds1.records])
-    save_soft_labels(z, ds1, tdir, T, temps, "", part)
+    if oof is not None:
+        # all_ds1: soft labels = refit ensemble on DS1 (training fits); T and the card use the OOF logits
+        insample = avg["va"]
+        avg["va"] = np.asarray(oof)
+        T = fit_temperature(avg["va"][vm], va.y[vm], float(cfg["posthoc"].get("T_init", 1.5)))
+        save_soft_labels(insample, va, tdir, T, temps, "", np.array(["ds1_all"] * len(va.y)))
+        np.save(tdir / "logits_ds1_oof.npy", np.asarray(oof, dtype=np.float32))
+    else:
+        T = fit_temperature(avg["va"][vm], va.y[vm], float(cfg["posthoc"].get("T_init", 1.5)))
+        per = split_to_records(tr, va)
+        ds1 = build_split("ds1", tr.records + va.records, per)
+        where = {r: ("ds1_train", tr.rec_slices[r], "tr") for r in tr.records}
+        where.update({r: ("ds1_val", va.rec_slices[r], "va") for r in va.records})
+        z = np.concatenate([avg[where[r][2]][where[r][1]] for r in ds1.records])
+        part = np.concatenate([[where[r][0]] * (where[r][1].stop - where[r][1].start) for r in ds1.records])
+        save_soft_labels(z, ds1, tdir, T, temps, "", part)
     if cfg["distillation"].get("save_ds2", True):
         save_soft_labels(avg["te"], te, tdir, T, temps, "_ds2", "ds2")
     card = {"config": name, "seeds": seeds, "T_cal": T}
@@ -431,7 +576,10 @@ def distill(cfg: dict, name: str, splits, device: torch.device, out: Path, seeds
              f"- Export check (100 DS1-val beats): {json.dumps(card.get('export_check'))}",
              "- Files: soft_labels_T{1,2,4}.npy + beat_index.csv (DS1 train+val), *_ds2 (analysis only), "
              "logits_*.npy, model.onnx, model.ts.",
-             "- DS1-train rows are training-set fits (over-confident); DS1-val rows are held-out patients.",
+             ("- all_ds1 protocol: soft labels are refit-ensemble fits on all DS1 (training data, over-confident); "
+              "'DS1-val' numbers, T and ECE come from the CV out-of-fold logits (held-out patients)."
+              if oof is not None else
+              "- DS1-train rows are training-set fits (over-confident); DS1-val rows are held-out patients."),
              "- The teacher is chosen across paper3-paper11 by DS1-val macro-F1 (S and V weighted), never by DS2."]
     (tdir / "teacher_card.md").write_text("\n".join(lines) + "\n")
     return card
@@ -516,7 +664,7 @@ def main(a, cfg: dict, base_name: str, root: Path, hooks_module: str) -> None:
             set_dotted(cfg, k, v)
     out = resolve(root, a.out_dir or cfg["output"]["out_dir"])
     if a.quick and not a.out_dir:
-        out = root / "results" / "quick"
+        out = resolve(root, cfg["output"]["out_dir"]) / "quick"     # per out_dir: never reuse another protocol's runs
     cfg["output"]["out_dir"] = str(out)
     (out / "logs").mkdir(parents=True, exist_ok=True)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s",
@@ -533,7 +681,8 @@ def main(a, cfg: dict, base_name: str, root: Path, hooks_module: str) -> None:
     names = class_names(cfg["task"]["name"], int(cfg["task"]["classes"]))
     counts = print_counts({s.name: s.y for s in splits}, names)
     (out / "beat_counts.md").write_text("```\n" + counts + "\n```\n")
-    if not getattr(a, "skip_rr_check", False) and cfg["task"]["name"] == "multiclass":
+    if not getattr(a, "skip_rr_check", False) and cfg["task"]["name"] == "multiclass" \
+            and protocol_mode(cfg) == "farag":
         chk = lightgbm_sanity(splits[0].arrays["rr"], splits[0].y, splits[1].arrays["rr"], splits[1].y)
         dump_json(chk, out / "rr_sanity.json")
     if a.prepare_only:
@@ -552,6 +701,9 @@ def main(a, cfg: dict, base_name: str, root: Path, hooks_module: str) -> None:
         eval_only = bool(ov.pop("eval_only", False))
         for k, v in ov.items():
             set_dotted(c, k, v)
+        if a.quick or a.max_epochs:              # an ablation's own epoch budget (e.g. 300) must not
+            c["training"]["max_epochs"] = min(   # bypass --quick / --max-epochs
+                int(c["training"]["max_epochs"]), int(cfg["training"]["max_epochs"]))
         todo.append((ab, c, base_name if eval_only else ab))
     if not a.distill_only:
         for name, c, train_name in todo:
@@ -566,7 +718,12 @@ def main(a, cfg: dict, base_name: str, root: Path, hooks_module: str) -> None:
             print(f"[{name}] ensemble DS2: {fmt_row(s['ensemble']['ds2'], names)}", flush=True)
         print(write_summary(out, cfg).read_text())
     if not a.no_distill and not a.no_default and cfg.get("pipeline", "standard") == "standard":
-        distill(cfg, base_name, splits, device, out, seeds)
+        oof, dcfg = None, cfg
+        if protocol_mode(cfg) == "all_ds1":
+            cv, oof = cv_epochs(base_name, cfg, splits, device, out, a.quick)
+            dcfg = copy.deepcopy(cfg)
+            dcfg["training"]["fixed_epochs"] = int(cv["E_star"])
+        distill(dcfg, base_name, splits, device, out, seeds, oof)
         print((out / "teacher" / "teacher_card.md").read_text())
 
 
@@ -592,7 +749,9 @@ def add_common_args(ap) -> None:
 
 
 def apply_common(a, cfg: dict) -> Dict[str, object]:
-    """Task flags -> cfg; returns the overrides that change the configuration name."""
+    """Task flags -> cfg; returns the overrides that change the configuration name.
+    The name gets a task suffix only when the CLI changes the config's own task."""
+    t0 = dict(cfg["task"])
     if a.task:
         cfg["task"]["name"] = a.task
     if a.classes:
@@ -602,7 +761,9 @@ def apply_common(a, cfg: dict) -> Dict[str, object]:
     if a.max_epochs:
         cfg["training"]["max_epochs"] = a.max_epochs
     t = cfg["task"]
-    suffix = f"_bin-{t['binary_def']}" if t["name"] == "binary" else ("" if int(t["classes"]) == 5 else f"_c{t['classes']}")
+    if t == t0:
+        return {"_suffix": ""}
+    suffix = f"_bin-{t['binary_def']}" if t["name"] == "binary" else f"_c{t['classes']}"
     return {"_suffix": suffix}
 
 

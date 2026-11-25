@@ -16,6 +16,7 @@
 # %%
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -87,9 +88,14 @@ def _lightgbm(splits, names):
     from src.metrics import full_metrics
     tr, va, te = splits
     mt, mv, me = tr.y >= 0, va.y >= 0, te.y >= 0
+    # early-stopping set: DS1-val beats of classes seen in training (LightGBM's label
+    # encoder rejects unseen labels, e.g. no F/Q in the 2 --quick train records); the
+    # reported metrics below still use every labelled beat.
+    ms = mv & np.isin(va.y, np.unique(tr.y[mt]))
+    # n_jobs from OMP_NUM_THREADS: -1 (all 28 cores) thrashes next to the parallel GPU jobs
     clf = lgb.LGBMClassifier(n_estimators=1000, learning_rate=0.05, num_leaves=31, class_weight="balanced",
-                             random_state=0, verbose=-1)
-    clf.fit(tr.arrays["feats"][mt], tr.y[mt], eval_set=[(va.arrays["feats"][mv], va.y[mv])],
+                             random_state=0, verbose=-1, n_jobs=int(os.environ.get("OMP_NUM_THREADS", 0)) or -1)
+    clf.fit(tr.arrays["feats"][mt], tr.y[mt], eval_set=[(va.arrays["feats"][ms], va.y[ms])],
             callbacks=[lgb.early_stopping(50, verbose=False)])                    # DS1-val only
     out = {}
     for tag, sp, m in (("val", va, mv), ("ds2", te, me)):

@@ -1,0 +1,6 @@
+,pred_N,pred_S,pred_V,pred_F,pred_Q
+true_N,38705,3567,626,1361,0
+true_S,1467,245,124,1,0
+true_V,355,70,2794,2,0
+true_F,267,70,49,2,0
+true_Q,4,0,3,0,0

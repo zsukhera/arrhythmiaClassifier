@@ -40,7 +40,8 @@ try:
     from .model import build_model, count_parameters
     from .rr import CAUSAL_KEEP
     from .sequences import (SplitTensors, beat_logits_from_windows, assign_beats, class_weights,
-                            eval_stride, make_windows, window_weights, batch_fractions)
+                            eval_stride, make_windows, window_weights, batch_fractions,
+                            sampled_beat_fractions)
 except ImportError:
     from augment import augment_batch
     from decode import tf_probability
@@ -49,7 +50,8 @@ except ImportError:
     from model import build_model, count_parameters
     from rr import CAUSAL_KEEP
     from sequences import (SplitTensors, beat_logits_from_windows, assign_beats, class_weights,
-                           eval_stride, make_windows, window_weights, batch_fractions)
+                           eval_stride, make_windows, window_weights, batch_fractions,
+                           sampled_beat_fractions)
 
 log = logging.getLogger(__name__)
 
@@ -172,12 +174,29 @@ def train_one(cfg: dict, train_split, val_split, seed: int, run_dir: Path,
         model.load_state_dict(torch.load(run_dir / "best.pt", map_location=device, weights_only=True))
         return {"model": model, **json.load(open(done))}
 
+    # fixed_epochs = E (all_ds1 refit): no early stopping, train exactly E epochs on the
+    # max_epochs lr / teacher-forcing schedules (the trajectory the CV folds followed)
+    # and keep the LAST weights; val_split may then be None.
+    fixed = int(t_cfg.get("fixed_epochs") or 0)
     tr = SplitTensors(train_split, device, rr_cols(cfg))
-    va = SplitTensors(val_split, device, rr_cols(cfg))
-    alpha = class_weights(train_split.y, K, t_cfg.get("alpha_mode", "sqrt"))   # DS1-train only
-    loss_fn = build_loss(cfg, alpha).to(device)
+    va = SplitTensors(val_split, device, rr_cols(cfg)) if val_split is not None else None
     L, stride, B = int(s_cfg["seq_len"]), int(s_cfg.get("train_stride", 4)), int(t_cfg["batch_size"])
-    n_win = len(make_windows(train_split, L, "train", stride, 0)[0])
+    idx0 = make_windows(train_split, L, "train", stride, 0)[0]
+    n_win = len(idx0)
+    caps = {names.index(c): float(v) for c, v in t_cfg.get("caps", {}).items() if c in names}
+    # alpha_from: sampled (DEFAULT) = per-beat class mix the loss SEES under the window
+    # sampler (offset 0), not the raw DS1-train counts: raw-count alpha on top of the
+    # sampler corrects the imbalance twice (paper4 bugfix; paper5-10 do the same).
+    seen = None
+    if (t_cfg.get("alpha_from", "sampled") == "sampled"
+            and t_cfg.get("sampler", "seq_balanced") == "seq_balanced"):
+        w0 = window_weights(idx0, train_split.y,
+                            class_weights(train_split.y, K, t_cfg.get("sampler_weight", "inv")), caps)
+        seen = sampled_beat_fractions(idx0, train_split.y, w0, K)
+    alpha = class_weights(train_split.y, K, t_cfg.get("alpha_mode", "sqrt"), sampled=seen)   # DS1-train only
+    log.info("loss alpha (%s) %s | sampled beat mix %s", t_cfg.get("alpha_from", "sampled"),
+             np.round(alpha, 3).tolist(), None if seen is None else np.round(seen, 4).tolist())
+    loss_fn = build_loss(cfg, alpha).to(device)
     steps = math.ceil(n_win / B)
     E = int(t_cfg["max_epochs"])
     if t_cfg.get("optimizer", "adamw") == "rmsprop":
@@ -191,7 +210,6 @@ def train_one(cfg: dict, train_split, val_split, seed: int, run_dir: Path,
     scaler = torch.amp.GradScaler("cuda") if amp == torch.float16 else None
     gen = torch.Generator().manual_seed(10_000 + seed)        # augmentation + sampling
     rng = np.random.default_rng(seed)
-    caps = {names.index(c): float(v) for c, v in t_cfg.get("caps", {}).items() if c in names}
     state = {"epoch": 0, "best": -1.0, "best_epoch": -1, "bad": 0, "history": []}
 
     last = run_dir / "last.pt"
@@ -222,7 +240,8 @@ def train_one(cfg: dict, train_split, val_split, seed: int, run_dir: Path,
     except Exception:
         pass
 
-    while state["epoch"] < E and state["bad"] < int(t_cfg["patience"]):
+    stop_at = min(fixed, E) if fixed else E
+    while state["epoch"] < stop_at and (fixed or state["bad"] < int(t_cfg["patience"])):
         ep = state["epoch"]
         t0 = time.time()
         off = int(rng.integers(stride)) if s_cfg.get("random_offset", True) else 0
@@ -268,11 +287,14 @@ def train_one(cfg: dict, train_split, val_split, seed: int, run_dir: Path,
             tot += float(loss.detach())
             nb += 1
         # --- validation: free-running (selection) and teacher forced (diagnostic) ---
-        fr_m = score(infer(model, va, cfg, "free"), val_split.y, names)
         tf_f1 = float("nan")
-        if model.is_autoregressive:
-            tf_f1 = score(infer(model, va, cfg, "tf"), val_split.y, names)[t_cfg.get("select_metric", "macro_f1_sel")]
-        sel = fr_m[t_cfg.get("select_metric", "macro_f1_sel")]
+        if va is not None:
+            fr_m = score(infer(model, va, cfg, "free"), val_split.y, names)
+            if model.is_autoregressive:
+                tf_f1 = score(infer(model, va, cfg, "tf"), val_split.y, names)[t_cfg.get("select_metric", "macro_f1_sel")]
+            sel = fr_m[t_cfg.get("select_metric", "macro_f1_sel")]
+        else:
+            fr_m, sel = {"accuracy": float("nan")}, float("nan")
         sec = time.time() - t0
         row = {"epoch": ep, "p_tf": p_tf, "loss": tot / max(nb, 1), "lr": sched.get_last_lr()[0],
                "val_fr_f1": sel, "val_tf_f1": tf_f1, "tf_fr_gap": tf_f1 - sel,
@@ -286,7 +308,7 @@ def train_one(cfg: dict, train_split, val_split, seed: int, run_dir: Path,
             for k, v in row.items():
                 tb.add_scalar(k, v, ep)
         state["history"].append(row)
-        if sel > state["best"] + 1e-6:
+        if fixed or sel > state["best"] + 1e-6:
             state.update(best=sel, best_epoch=ep, bad=0)
             torch.save(model.state_dict(), run_dir / "best.pt")
         else:
@@ -301,13 +323,13 @@ def train_one(cfg: dict, train_split, val_split, seed: int, run_dir: Path,
                    f"| {sec:.0f}s")
             print(msg, flush=True)
             if ep == 0 or len(state["history"]) == 1:
-                print(f"  time/epoch ~{sec:.0f}s -> <= {E} epochs ~{sec * E / 60:.0f} min "
+                print(f"  time/epoch ~{sec:.0f}s -> <= {stop_at} epochs ~{sec * stop_at / 60:.0f} min "
                       f"(early stopping usually ends sooner); params {n_params:,}", flush=True)
     if tb is not None:
         tb.close()
     model.load_state_dict(torch.load(run_dir / "best.pt", map_location=device, weights_only=True))
     info = {"seed": seed, "best_epoch": state["best_epoch"], "best_val_sel": state["best"],
-            "epochs_run": state["epoch"], "params": n_params,
+            "epochs_run": state["epoch"], "params": n_params, "fixed_epochs": fixed or None,
             "train_time_s": float(sum(h["sec"] for h in state["history"]))}
     with open(done, "w") as f:
         json.dump(info, f, indent=1)

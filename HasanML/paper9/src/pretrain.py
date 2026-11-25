@@ -68,9 +68,12 @@ class Reconstructor(nn.Module):
 def pretrain_beats(splits) -> np.ndarray:
     """Unlabelled beats of DS1-train + DS1-val; asserts that no DS2 record is used."""
     tr, va, _ = splits
-    recs = list(tr.records) + list(va.records)
+    if va is None or set(va.records) <= set(tr.records):     # all_ds1 refit: va = DS1 is inside tr
+        parts, recs = [tr], list(tr.records)
+    else:
+        parts, recs = [tr, va], list(tr.records) + list(va.records)
     assert not set(recs) & set(DS2), "pretraining must not read DS2"
-    return np.concatenate([tr.arrays["beats"], va.arrays["beats"]]).astype(np.float32), recs
+    return np.concatenate([p.arrays["beats"] for p in parts]).astype(np.float32), recs
 
 
 def pretrain(cfg: dict, model, splits, seed: int, ck: Path, device) -> dict:

@@ -14,7 +14,7 @@ seeds: [0, 1, 2, 3, 4]          # 5 runs per configuration, mean +/- std + 5-see
 
 task:
   name: multiclass              # multiclass | binary
-  classes: 5                    # 5 = N,S,V,F,Q (DEFAULT) | 4 = N,S,V,F | 3 = N,S,V
+  classes: 3                    # 3 = N,S,V (DEFAULT since 2026-11-24, as paper3; F/Q masked) | 4 = N,S,V,F | 5
   binary_def: aami              # aami: Normal = AAMI N | raw: Normal = symbol 'N' only
 
 data:
@@ -29,6 +29,11 @@ data:
   fs: 360                       # MIT-BIH native rate; the model runs at 360 Hz
   exclude_records: ["102", "104", "107", "217"]   # paced records
   ds1_split: farag              # DS1-train = records < 200, DS1-val = records >= 200
+
+# all_ds1 (2026-11-24): patient-grouped CV over DS1 picks E* (median fold best epoch),
+# then every seed is refitted on ALL DS1 for E* epochs; the OOF DS1 outputs replace
+# DS1-val for calibration/thresholds.  farag = old protocol (DS1<200 train, DS1>=200 val).
+protocol: {mode: all_ds1, cv_folds: 5, cv_seed: 0, min_epochs: 3}
 
 preprocess:
   mode: project                 # project (DEFAULT) | paper (ABLATION Q9: no filter, [0,1] min-max)
@@ -89,6 +94,7 @@ training:
   loss: focal                   # focal (DEFAULT) | weighted_ce | ce
   focal_gamma: 2.0              # (1 - p_t)^2 down-weights the easy N beats ~100x
   alpha_mode: sqrt              # alpha = (1/freq)^0.5, normalised; full 1/freq destroys N/S PPV
+  alpha_from: sampled           # sampled (DEFAULT): freq = beat mix AFTER the window sampler | raw: DS1-train counts (double correction, paper4 bug)
   crf_aux_focal: true           # S1: CRF NLL + focal on the emissions (keeps the class weighting)
   sampler: seq_balanced         # seq_balanced (DEFAULT) | natural
   # Window weight = weight of the rarest class in the window, with FULL inverse
@@ -146,7 +152,7 @@ compute:
   eval_batch: 128               # windows per inference batch
 
 output:
-  out_dir: results
+  out_dir: results_ds1all       # farag-protocol 5-class results stay in results/
 
 # ---------------------------------------------------------------------------
 # Ablations: name -> list of (dotted key, value) overrides of the DEFAULT.

@@ -67,3 +67,14 @@ Index:11
 directory name: paper11
 [11] Sequence-to-sequence (CNN + BiLSTM encoder, attention LSTM decoder) beat-sequence classifier, adapted from:
 S. Mousavi and F. Afghah, "Inter- and intra-patient ECG heartbeat classification for arrhythmia detection: a sequence to sequence deep learning approach," in Proc. IEEE ICASSP, Brighton, UK, 2019, pp. 1308-1312, arXiv:1812.07421.
+
+Index:12
+directory name: paper12
+[12] 1D ResNet teacher + KD into Farag tiny CNN. Not a single-paper replication; built from:
+M. M. Farag, "A Tiny Matched Filter-Based CNN for Inter-Patient ECG Classification and Arrhythmia Detection at the Edge," Sensors, vol. 23, no. 3, art. 1365, 2023, doi: 10.3390/s23031365 (student architecture, RR features, split).
+G. Hinton, O. Vinyals, and J. Dean, "Distilling the Knowledge in a Neural Network," arXiv:1503.02531, 2015 (temperature-scaled KD, T^2 factor).
+K. He, X. Zhang, S. Ren, and J. Sun, "Deep Residual Learning for Image Recognition," in Proc. IEEE CVPR, 2016 (residual blocks).
+A. Y. Hannun, P. Rajpurkar, M. Haghpanahi, G. H. Tison, C. Bourn, M. P. Turakhia, and A. Y. Ng, "Cardiologist-level arrhythmia detection and classification in ambulatory electrocardiograms using a deep neural network," Nature Medicine, vol. 25, pp. 65-69, 2019 (1D ResNet for ECG) [check author list].
+P. de Chazal, M. O'Dwyer, and R. B. Reilly, "Automatic classification of heartbeats using ECG morphology and heartbeat interval features," IEEE Trans. Biomed. Eng., vol. 51, no. 7, pp. 1196-1206, 2004 (DS1/DS2 split).
+R. Mueller, S. Kornblith, and G. Hinton, "When Does Label Smoothing Help?," in Proc. NeurIPS, 2019 (no label smoothing for teachers).
+J. H. Cho and B. Hariharan, "On the Efficacy of Knowledge Distillation," in Proc. IEEE ICCV, 2019 (teacher-size ablation).

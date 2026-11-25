@@ -310,3 +310,84 @@ def test_inference_never_sees_labels(splits):
     tens.y = torch.zeros_like(tens.y)
     c = infer(m, tens, CFG)
     assert np.array_equal(a, b) and np.array_equal(a, c) and a.shape == (len(tr), 5)
+
+
+def test_quick_caps_ablation_epochs():
+    """--quick / --max-epochs cap an ablation's own training.max_epochs (paper6 M_seq2seq sets 300)."""
+    from src import runner
+    src = inspect.getsource(runner.main)
+    i, j = src.index("set_dotted(c, k, v)"), src.index("todo.append((ab, c")
+    assert "if a.quick or a.max_epochs" in src[i:j] and 'c["training"]["max_epochs"] = min(' in src[i:j]
+
+
+def test_class_alpha_absent_classes():
+    """A class absent from training must not crush the weights of the present ones."""
+    y = np.array([0] * 900 + [1] * 20 + [2] * 80)
+    for mode in ("sqrt", "inv"):
+        a = class_alpha(y, 5, mode)
+        f3 = np.bincount(y) / len(y)
+        r3 = 1.0 / (5 * f3)
+        r3 = np.sqrt(r3) if mode == "sqrt" else r3
+        assert np.allclose(a[:3], r3 / r3.mean()) and np.allclose(a[3:], 1.0)   # was ~0 before the fix
+        y5 = np.concatenate([y, [3, 4]])                       # all present: plain formula
+        f = np.bincount(y5, minlength=5) / len(y5)
+        ref = 1.0 / (5 * f)
+        ref = np.sqrt(ref) if mode == "sqrt" else ref
+        assert np.allclose(class_alpha(y5, 5, mode), ref / ref.mean())
+
+
+# ---- all_ds1 protocol (2026-11-24) ----
+def test_fixed_epochs_runs_exactly_E_without_val(splits, tmp_path):
+    """fixed_epochs: exactly E epochs, no validation split needed, same lr trajectory as the CV run."""
+    import json
+    import pandas as pd
+    tr, va, _ = splits
+    names = D.class_names("multiclass", 5)
+    c = copy.deepcopy(CFG)
+    c["training"].update(max_epochs=4, warmup_epochs=1, patience=100)
+    torch.manual_seed(0)
+    train_one(c, R.build_model(c, 5, tr), tr, va, tmp_path / "es", torch.device("cpu"), names, verbose=False)
+    c["training"]["fixed_epochs"] = 2
+    torch.manual_seed(0)
+    info = train_one(c, R.build_model(c, 5, tr), tr, None, tmp_path / "fx", torch.device("cpu"), names,
+                     verbose=False)
+    a, b = pd.read_csv(tmp_path / "es" / "log.csv"), pd.read_csv(tmp_path / "fx" / "log.csv")
+    assert len(b) == 2 and info["epochs_run"] == 2 and info["best_epoch"] == 1
+    assert np.allclose(a.lr.iloc[:2].values, b.lr.values)              # cosine over max_epochs, stopped at E
+    assert json.load(open(tmp_path / "fx" / "done.json"))["fixed_epochs"] == 2
+
+
+def test_all_ds1_cv_oof_covers_ds1_only(tmp_path):
+    """CV folds partition DS1 records; OOF logits cover every DS1 beat; DS2 is never trained on."""
+    import json
+    ds1 = ["101", "106", "108", "109", "112", "114", "115", "116"]
+    te_r = ["100", "103"]
+    per = {r: synth_record(70 + 5 * i, 50 + i) for i, r in enumerate(ds1 + te_r)}
+    for r in ds1:                                                  # every record holds S and V beats
+        per[r]["y"][:3] = [1, 2, 1]
+        per[r]["y_aami"][:3] = [1, 2, 1]
+    c = copy.deepcopy(CFG)
+    c["task"]["classes"] = 5
+    c["training"].update(max_epochs=2, warmup_epochs=1, patience=100)
+    c.setdefault("pretrain", {})["enabled"] = False
+    c["protocol"] = {"mode": "all_ds1", "cv_folds": 2, "cv_seed": 0, "min_epochs": 3}
+    S = (build_split("ds1_all_train", ds1, per), build_split("ds1_all", ds1, per), build_split("ds2", te_r, per))
+    h = RUN.hooks_of(c)
+    if hasattr(h, "split_hook"):
+        S = h.split_hook(c, S)
+    S[0].raw_per, S[0].ds1_records, S[0].extra_records = {r: per[r] for r in ds1}, list(ds1), []
+    info, oof = RUN.cv_epochs("T", c, S, torch.device("cpu"), tmp_path, quick=True)
+    folds = [f["records"] for f in info["folds"]]
+    assert sorted(sum(folds, []), key=int) == ds1 and not set(sum(folds, [])) & set(te_r)
+    assert oof.shape == (len(S[1].y), 5) and np.isfinite(oof).all()
+    assert info["E_star"] == 2                                     # min_epochs 3 capped by max_epochs in quick
+    info2, oof2 = RUN.cv_epochs("T", c, S, torch.device("cpu"), tmp_path, quick=True)   # cached
+    assert info2 == json.load(open(tmp_path / "cv" / "T" / "cv.json")) and np.array_equal(oof, oof2)
+
+
+def test_custom_pipelines_keep_farag_protocol():
+    c = copy.deepcopy(CFG)
+    c["protocol"] = {"mode": "all_ds1"}
+    assert RUN.protocol_mode(c) == "all_ds1"
+    c["pipeline"] = "cascade"
+    assert RUN.protocol_mode(c) == "farag"

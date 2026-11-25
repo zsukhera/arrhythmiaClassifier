@@ -193,20 +193,36 @@ def beat_logits_from_windows(win_logits: np.ndarray, idx: np.ndarray, n_beats: i
 
 
 # %%
-def class_weights(y: np.ndarray, n_classes: int, mode: str = "sqrt") -> np.ndarray:
+def class_weights(y: np.ndarray, n_classes: int, mode: str = "sqrt",
+                  sampled: Optional[np.ndarray] = None) -> np.ndarray:
     """
     alpha_c = (N / (K * n_c)) ** 0.5, normalised to mean 1, from TRAINING beats
     only (masked beats ignored).  sqrt because the full inverse frequency gives
     S a weight of ~15x and destroys N/S PPV.
+    sampled: per-beat class proportions the loss SEES after the window sampler
+    (sampled_beat_fractions); used instead of the raw counts so the imbalance is
+    not corrected twice (paper4 bugfix, same as paper5-10 alpha_from: sampled).
     """
-    y = y[y >= 0]
-    cnt = np.bincount(y, minlength=n_classes).astype(np.float64)
     if mode == "uniform":
         return np.ones(n_classes)
-    w = len(y) / (n_classes * np.maximum(cnt, 1.0))
+    if sampled is not None:
+        freq = np.asarray(sampled, dtype=np.float64)
+    else:
+        y = y[y >= 0]
+        freq = np.bincount(y, minlength=n_classes).astype(np.float64) / max(len(y), 1)
+    # Classes absent from training (e.g. no F/Q in the 2 --quick records) never enter the
+    # loss; giving them a huge weight made the mean normalisation push the present classes
+    # to ~0.  Computed and normalised over the PRESENT classes; absent ones get 1.
+    # Unchanged when every class is present (all full-data runs).
+    present = freq > 0
+    w = np.ones(n_classes)
+    if not present.any():
+        return w
+    v = 1.0 / (n_classes * freq[present])
     if mode == "sqrt":
-        w = np.sqrt(w)
-    return w / w.mean()
+        v = np.sqrt(v)
+    w[present] = v / v.mean()
+    return w
 
 
 def window_weights(idx: np.ndarray, y: np.ndarray, cw: np.ndarray, caps: Dict[int, float],
@@ -249,6 +265,18 @@ def batch_fractions(idx: np.ndarray, y: np.ndarray, w: np.ndarray, K: int) -> Li
     """Expected fraction of sampled windows containing each class (logging)."""
     lab = np.where(idx >= 0, y[np.clip(idx, 0, None)], -1)
     return [float(w[(lab == c).any(1)].sum()) for c in range(K)]
+
+
+def sampled_beat_fractions(idx: np.ndarray, y: np.ndarray, w: np.ndarray, K: int) -> np.ndarray:
+    """
+    Expected per-BEAT class proportions under window weights w: what the loss
+    actually sees (every labelled beat of a drawn window enters the loss;
+    padding and masked beats do not).  sum_i w_i n_ic / sum_i w_i n_i.
+    """
+    lab = np.where(idx >= 0, y[np.clip(idx, 0, None)], -1)
+    cnt = np.stack([(lab == c).sum(1) for c in range(K)], axis=1).astype(np.float64)   # (Nw, K)
+    tot = (np.asarray(w, dtype=np.float64)[:, None] * cnt).sum(0)
+    return tot / max(tot.sum(), 1e-12)
 
 
 # %%

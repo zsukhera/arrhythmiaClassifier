@@ -6,7 +6,7 @@ title: paper6 BiRNN tagger
 seeds: [0, 1, 2, 3, 4]
 pipeline: standard
 
-task: {name: multiclass, classes: 5, binary_def: aami}     # --classes 4/3, --task binary --binary-def raw
+task: {name: multiclass, classes: 3, binary_def: aami}   # 3 = N,S,V (F/Q masked), as paper3; 2026-11-24 (was 5)     # --classes 4/3, --task binary --binary-def raw
 
 data:
   data_dir: data/mitdb
@@ -15,6 +15,11 @@ data:
   fs: 360
   exclude_records: ["102", "104", "107", "217"]
   ds1_split: farag              # DS1-train = records < 200, DS1-val = records >= 200
+
+# all_ds1 (2026-11-24): patient-grouped CV over DS1 picks E* (median fold best epoch),
+# then every seed is refitted on ALL DS1 for E* epochs; the OOF DS1 logits replace
+# DS1-val for calibration/thresholds.  farag = old protocol (DS1<200 train, DS1>=200 val).
+protocol: {mode: all_ds1, cv_folds: 5, cv_seed: 0, min_epochs: 3}
 
 preprocess:
   mode: project                 # project | paper (no filter + per-beat [0,1] min-max, Mousavi)
@@ -119,7 +124,7 @@ search:
     - {key: model.hidden, type: categorical, choices: [64, 128, 192]}
 
 compute: {device: auto, deterministic: true, cpu_workers: 0, eval_batch: 512}
-output: {out_dir: results}
+output: {out_dir: results_ds1all}   # farag-protocol 5-class results stay in results/
 
 quick_records: {train: ["106", "118"], val: ["201", "208"], test: ["100", "232"]}
 quick_ablations: [B1_uni, B5_smote, B7_causal, M_seq2seq, E_average, O_offsets]
