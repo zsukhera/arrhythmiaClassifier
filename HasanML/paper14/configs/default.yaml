@@ -1,0 +1,31 @@
+# paper14: knowledge distillation from the tiny 1D-CNN (Farag 2023, paper3 p1_best; runs
+# trained in paper12) into a logistic-regression student, binary Normal vs Arrhythmia.
+# Features, solver, metrics and CV engine are paper13's (imported as package p13), so the
+# hard-label control below is exactly paper13's logistic regression.
+
+paper12_results: ../paper12/results   # S0 / S0bin_aami logits, beat index, folds (relative to paper14/)
+paper13_config: ../paper13/configs/default.yaml   # feature sets and their parameters
+results_dir: results
+
+task:
+  label: y_bin_aami
+
+grid:
+  banks: [cnn3_oof, cnn3_insample, cnnbin_insample]   # see src/banks.py
+  T: [1, 2, 4]
+  alpha: [0.5, 0.9, 1.0]       # 1.0 = pure distillation (no hard-label term)
+  lam: [1.0e-4, 1.0e-3, 1.0e-2]
+  balanced: [false, true]
+  hard_lam: [1.0e-5, 1.0e-4, 1.0e-3, 1.0e-2, 1.0e-1]  # alpha = 0 control (= paper13 logreg grid)
+  ridge_logit: true            # linear regression on the teacher logit (Ba & Caruana 2014)
+
+selection:
+  metric: pr_auc               # DS1 out-of-fold PR-AUC
+  n_thresholds: 400
+
+metrics:
+  bootstrap: 2000
+  bootstrap_seed: 0
+
+compute:
+  workers: 10

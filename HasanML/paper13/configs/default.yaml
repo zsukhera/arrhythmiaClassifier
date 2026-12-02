@@ -1,0 +1,43 @@
+# paper13: linear models (logistic regression, linear/ridge regression) for binary
+# Normal vs Arrhythmia, on hand-made beat features.  Hard labels only (KD is paper14).
+#
+# Data are NOT rebuilt here: the beat index, DS1/DS2 split, patient-grouped CV folds and the
+# Farag (paper3 p1_best) beat segments + RR features are read from paper12's results, so
+# every number is comparable with paper12 (same beats, same folds, same labels).
+
+paper12_results: ../paper12/results   # beat_index_full.csv, cache/student.npz (relative to paper13/)
+results_dir: results
+
+task:
+  label: y_bin_aami      # y_bin_aami: N (0) vs S or V (1) on the 3-class beat set | y_bin_raw: symbol != 'N'
+
+features:
+  # Sets compared (each = union of the named blocks, see src/features.py):
+  sets:
+    rr: [rr]
+    rr_morph: [rr, morph]
+    rr_morph_tmpl: [rr, morph, tmpl]
+    rr_raw: [rr, raw]
+    all: [rr, morph, tmpl, raw]
+  irregularity_window: 8     # beats, causal rolling std of pre_RR/local_mean (AF detector)
+  template_ema: 0.05         # causal per-record running beat template (EMA weight of the past beat)
+
+models:
+  logreg:
+    lam: [1.0e-5, 1.0e-4, 1.0e-3, 1.0e-2, 1.0e-1]   # L2 on standardised features (bias not penalised)
+    balanced: [false, true]                          # class-balanced sample weights
+  ridge:                     # "linear regression as a classifier": least squares on +-1 targets
+    lam: [1.0e-5, 1.0e-4, 1.0e-3, 1.0e-2, 1.0e-1]
+    balanced: [false, true]
+
+selection:
+  metric: pr_auc             # OOF PR-AUC over DS1 (threshold-free, minority-sensitive)
+  threshold: f1_arr          # threshold maximising OOF arrhythmia F1 (same rule as paper12)
+  n_thresholds: 400          # candidate thresholds = OOF score quantiles
+
+metrics:
+  bootstrap: 2000            # paired record bootstrap over the 22 DS2 records
+  bootstrap_seed: 0
+
+compute:
+  workers: 8                 # processes (each pinned to 1 BLAS thread)
