@@ -862,7 +862,12 @@ def main(argv=None):
     ap.add_argument("--task", choices=["multiclass", "binary"], default=None)
     ap.add_argument("--classes", type=int, choices=[3, 4, 5], default=None)
     ap.add_argument("--binary-def", choices=["aami", "raw"], default=None)
-    ap.add_argument("--teacher-size", choices=["small", "medium", "large"], default=None)
+    ap.add_argument("--teacher-size", choices=["small", "medium", "large", "cnn_s", "cnn_m", "cnn_l"],
+                    default=None)
+    ap.add_argument("--results-dir", default=None,
+                    help="write to another results dir (e.g. one per CNN teacher, sharing S0 via symlinks)")
+    ap.add_argument("--kd-sources", default=None, help="comma list: overrides kd.grid.sources")
+    ap.add_argument("--gpu-workers", type=int, default=None)
     ap.add_argument("--teacher-input", choices=["default", "T-in1", "T-in2", "T-in3", "T-in4", "T-in5"], default=None)
     ap.add_argument("--kd-source", default=None)
     ap.add_argument("--T", type=float, default=None)
@@ -897,6 +902,12 @@ def main(argv=None):
         cfg["seed_list_final"] = [int(s) for s in args.seeds.split(",")]
     if args.device:
         cfg["compute"]["device"] = args.device
+    if args.results_dir:
+        cfg["output"]["results_dir"] = args.results_dir
+    if args.kd_sources:
+        cfg["kd"]["grid"]["sources"] = args.kd_sources.split(",")
+    if args.gpu_workers:
+        cfg["compute"]["gpu_workers"] = args.gpu_workers
     rd = results_dir(cfg)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s",
                         handlers=[logging.StreamHandler(), logging.FileHandler(rd / "run.log", mode="a")])

@@ -182,6 +182,16 @@ def test_student_params_equal_paper3_and_teacher_presets():
         check_size(build_teacher(256, 2, 8, 3, s), s)
 
 
+def test_cnn_teacher_presets_and_logits():
+    from src.teacher_model import CNN_PRESETS, build_teacher, check_size
+    rng = np.random.default_rng(0)
+    for s in CNN_PRESETS:
+        m = build_teacher(256, 2, 8, 3, s)
+        check_size(m, s)
+        z = m([rng.normal(size=(4, 256, 2)).astype(np.float32), rng.normal(size=(4, 8)).astype(np.float32)])
+        assert z.shape == (4, 3)
+
+
 def test_int8_export_dtypes_and_one_beat():
     import tensorflow as tf
     from src.distill import build_student

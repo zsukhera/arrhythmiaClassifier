@@ -78,3 +78,16 @@ A. Y. Hannun, P. Rajpurkar, M. Haghpanahi, G. H. Tison, C. Bourn, M. P. Turakhia
 P. de Chazal, M. O'Dwyer, and R. B. Reilly, "Automatic classification of heartbeats using ECG morphology and heartbeat interval features," IEEE Trans. Biomed. Eng., vol. 51, no. 7, pp. 1196-1206, 2004 (DS1/DS2 split).
 R. Mueller, S. Kornblith, and G. Hinton, "When Does Label Smoothing Help?," in Proc. NeurIPS, 2019 (no label smoothing for teachers).
 J. H. Cho and B. Hariharan, "On the Efficacy of Knowledge Distillation," in Proc. IEEE ICCV, 2019 (teacher-size ablation).
+
+Index:13
+directory name: paper13
+[13] Binary N vs arrhythmia, linear models (logistic regression, ridge/linear regression) on RR + morphology + per-patient template features. Not a single-paper replication; built from:
+P. de Chazal, M. O'Dwyer, and R. B. Reilly, "Automatic classification of heartbeats using ECG morphology and heartbeat interval features," IEEE Trans. Biomed. Eng., vol. 51, no. 7, pp. 1196-1206, 2004 (linear discriminants on RR/morphology features, DS1/DS2 split).
+M. M. Farag, "A Tiny Matched Filter-Based CNN for Inter-Patient ECG Classification and Arrhythmia Detection at the Edge," Sensors, vol. 23, no. 3, art. 1365, 2023, doi: 10.3390/s23031365 (beat segment and normalised RR features).
+
+Index:14
+directory name: paper14
+[14] Knowledge distillation from the Farag tiny 1D-CNN (teacher, paper3 p1_best runs from paper12) into a logistic-regression student (paper13 features), binary N vs arrhythmia. Built from:
+G. Hinton, O. Vinyals, and J. Dean, "Distilling the Knowledge in a Neural Network," arXiv:1503.02531, 2015 (temperature-scaled KD, T^2 factor).
+J. Ba and R. Caruana, "Do Deep Nets Really Need to be Deep?," in Proc. NeurIPS, 2014 (regressing teacher logits).
+M. M. Farag, Sensors 23(3):1365, 2023 (teacher model).

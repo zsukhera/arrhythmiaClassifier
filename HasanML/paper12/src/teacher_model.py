@@ -45,6 +45,57 @@ PRESETS = {
 }
 KERNELS = [7, 5, 5, 3]
 
+# ---------------------------------------------------------------- wide Farag-style CNN teacher
+# Added 2026-11-26 (user decision): the medium ResNet passed the DS1-CV gate but
+# scored 64 macro-F1 on DS2 (S recall 2 % on record 232; its S beats went to V),
+# while the 1,267-param Farag CNN gets ~90.  So the teacher is rebuilt as a
+# SCALED-UP Farag CNN, keeping the inductive bias that transfers across patients:
+#   conv1  = a wide matched-filter bank: Conv1D(F0, 32 samples = 0.25 s) -> BN -> tanh
+#            (Farag Model 6 uses BN -> tanh before the max pool)
+#   conv2+ = MaxPool(2) -> Conv1D(F, k) -> BN -> ReLU -> Dropout (optional depth)
+#   GlobalMaxPool only (strongest template match anywhere in the window, as Farag)
+#   RR MLP (8 -> 64 -> 64), concatenated, Dense head -> logits.
+# Same input as the ResNet (2 s window, z-score + derivative, 8 RR), so the
+# comparison with the ResNet is architecture only.
+# Sizes: the user asked for double the 10k / 50k / 200k first proposed.
+CNN_PRESETS = {
+    "cnn_s": dict(ch=[96], k=[32], target=20_000),
+    "cnn_m": dict(ch=[96, 128], k=[32, 5], target=100_000),
+    "cnn_l": dict(ch=[96, 192, 256], k=[32, 7, 5], target=400_000),
+}
+CNN_RR_UNITS = [64, 64]
+CNN_HEAD = {"cnn_s": 64, "cnn_m": 128, "cnn_l": 128}
+SIZES = list(PRESETS) + list(CNN_PRESETS)
+
+
+def build_cnn_teacher(win: int, n_ch: int, n_rr: int, n_classes: int, size: str = "cnn_m",
+                      drop_block: float = 0.1, drop_head: float = 0.3) -> keras.Model:
+    p = CNN_PRESETS[size]
+    ecg_in = keras.Input((win, n_ch), name="ecg_in")
+    x = layers.Conv1D(p["ch"][0], p["k"][0], padding="same", use_bias=False)(ecg_in)
+    x = layers.BatchNormalization()(x)
+    x = layers.Activation("tanh")(x)
+    for c, k in zip(p["ch"][1:], p["k"][1:]):
+        x = layers.MaxPooling1D(2)(x)
+        x = layers.Conv1D(c, k, padding="same", use_bias=False)(x)
+        x = layers.BatchNormalization()(x)
+        x = layers.ReLU()(x)
+        x = layers.Dropout(drop_block)(x)
+    feats = [layers.GlobalMaxPooling1D()(x)]
+    inputs = [ecg_in]
+    if n_rr > 0:
+        rr_in = keras.Input((n_rr,), name="rr_in")
+        r = rr_in
+        for u in CNN_RR_UNITS:
+            r = layers.Dense(u, activation="relu")(r)
+        feats.append(r)
+        inputs.append(rr_in)
+    h = layers.Concatenate()(feats) if len(feats) > 1 else feats[0]
+    h = layers.Dense(CNN_HEAD[size], activation="relu")(h)
+    h = layers.Dropout(drop_head)(h)
+    logits = layers.Dense(n_classes, dtype="float32", name="logits")(h)
+    return keras.Model(inputs, logits, name=f"cnn_teacher_{size}")
+
 
 def _se(x, ratio: int):
     c = x.shape[-1]
@@ -75,6 +126,8 @@ def res_block(x, ch: int, k: int, stride: int, drop: float, se: bool, se_ratio: 
 def build_teacher(win: int, n_ch: int, n_rr: int, n_classes: int, size: str = "medium",
                   se: bool = True, se_ratio: int = 8, drop_block: float = 0.1,
                   drop_head: float = 0.3) -> keras.Model:
+    if size in CNN_PRESETS:   # se / se_ratio do not apply to the CNN teacher
+        return build_cnn_teacher(win, n_ch, n_rr, n_classes, size, drop_block, drop_head)
     ch = PRESETS[size]["ch"]
     ecg_in = keras.Input((win, n_ch), name="ecg_in")
     x = layers.Conv1D(ch[0], 7, padding="same", use_bias=False)(ecg_in)   # stem
@@ -102,7 +155,7 @@ def build_teacher(win: int, n_ch: int, n_rr: int, n_classes: int, size: str = "m
 def check_size(model: keras.Model, size: str, tol: float = 0.30) -> int:
     """Fail loudly when a preset is more than 30 % away from its target size."""
     n = int(model.count_params())
-    t = PRESETS[size]["target"]
+    t = {**PRESETS, **CNN_PRESETS}[size]["target"]
     if abs(n - t) > tol * t:
         raise RuntimeError(f"teacher preset {size}: {n:,} params, outside {t:,} +- {tol:.0%}")
     return n
